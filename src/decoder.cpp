@@ -1,0 +1,469 @@
+// Top-level decoding pipeline and C / C++ API.
+// SPDX-License-Identifier: Apache-2.0
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+#include <new>
+
+#include "binarizer.hpp"
+#include "common.hpp"
+#include "finder.hpp"
+#include "qrscan/qrscan.h"
+#include "qrscan/qrscan.hpp"
+#include "reader.hpp"
+
+namespace qrscan {
+
+bool debugEnabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("QRSCAN_DEBUG");
+        return e && *e && *e != '0';
+    }();
+    return on;
+}
+
+namespace {
+
+constexpr const char* kVersion = "0.1.0";
+
+struct Triple {
+    int a, b, c;  // corner, top-right, bottom-left
+    double score;
+};
+
+bool pairCompatible(const FinderPattern& p, const FinderPattern& q) {
+    double r = p.moduleSize / q.moduleSize;
+    if (r > 2.0 || r < 0.5) return false;
+    double m = 0.5 * (p.moduleSize + q.moduleSize);
+    double dd = dist(PointF(p.x, p.y), PointF(q.x, q.y)) / m;
+    return dd >= 7.0 && dd <= 250.0;
+}
+
+bool makeTriple(const std::vector<FinderPattern>& f, int i, int j, int k, Triple& t) {
+    const FinderPattern* p[3] = {&f[i], &f[j], &f[k]};
+    int id[3] = {i, j, k};
+    PointF P[3] = {{p[0]->x, p[0]->y}, {p[1]->x, p[1]->y}, {p[2]->x, p[2]->y}};
+    double d01 = dist(P[0], P[1]), d02 = dist(P[0], P[2]), d12 = dist(P[1], P[2]);
+    int ia, ib, ic;
+    if (d12 >= d01 && d12 >= d02) {
+        ia = 0;
+        ib = 1;
+        ic = 2;
+    } else if (d02 >= d01 && d02 >= d12) {
+        ia = 1;
+        ib = 0;
+        ic = 2;
+    } else {
+        ia = 2;
+        ib = 0;
+        ic = 1;
+    }
+    PointF A = P[ia], Bp = P[ib], Cp = P[ic];
+    double L1 = dist(A, Bp), L2 = dist(A, Cp);
+    if (L1 <= 0 || L2 <= 0) return false;
+    double cosA = dot(Bp - A, Cp - A) / (L1 * L2);
+    if (std::fabs(cosA) > 0.45) return false;
+    double r = std::max(L1, L2) / std::min(L1, L2);
+    if (r > 1.8) return false;
+    double mMax = std::max({p[0]->moduleSize, p[1]->moduleSize, p[2]->moduleSize});
+    double mMin = std::min({p[0]->moduleSize, p[1]->moduleSize, p[2]->moduleSize});
+    if (mMax > 2.2 * mMin) return false;
+    double m = (p[0]->moduleSize + p[1]->moduleSize + p[2]->moduleSize) / 3;
+    double dimEst = 0.5 * (L1 + L2) / m + 7;
+    if (dimEst < 13 || dimEst > 200) return false;
+    if (cross(Bp - A, Cp - A) < 0) std::swap(ib, ic);
+    t.a = id[ia];
+    t.b = id[ib];
+    t.c = id[ic];
+    t.score = std::fabs(cosA) + 0.5 * (r - 1) + 0.5 * std::log(mMax / mMin);
+    return true;
+}
+
+bool insideQuad(const PointF q[4], PointF p, double margin) {
+    // expand by margin around centroid
+    PointF c = (q[0] + q[1] + q[2] + q[3]) * 0.25;
+    PointF e[4];
+    for (int i = 0; i < 4; ++i) {
+        PointF d = q[i] - c;
+        double n = norm(d);
+        e[i] = n > 0 ? q[i] + d * (margin / n) : q[i];
+    }
+    bool pos = false, neg = false;
+    for (int i = 0; i < 4; ++i) {
+        double cr = cross(e[(i + 1) % 4] - e[i], p - e[i]);
+        if (cr > 0) pos = true;
+        if (cr < 0) neg = true;
+    }
+    return !(pos && neg);
+}
+
+struct Roi {
+    int x0, y0, x1, y1;
+    int seeds;
+};
+
+// Regions around small finder candidates, merged; empty if there are none.
+// Confirmed finders always qualify; weak candidates only if another candidate lies
+// at a distance compatible with a second finder pattern of the same symbol.
+std::vector<Roi> tinyRois(const std::vector<FinderPattern>& seeds, int nStrong, int W, int H,
+                          int effort) {
+    struct Cand {
+        const FinderPattern* f;
+        int prio;
+    };
+    std::vector<Cand> cands;
+    const int n = (int)seeds.size();
+    for (int i = 0; i < n; ++i) {
+        const FinderPattern& f = seeds[i];
+        const bool strong = i >= n - nStrong;
+        bool ok = strong;
+        for (int j = 0; j < n && !ok; ++j) {
+            if (j == i) continue;
+            double m = 0.5 * (f.moduleSize + seeds[j].moduleSize);
+            double d = dist(PointF(f.x, f.y), PointF(seeds[j].x, seeds[j].y)) / m;
+            ok = d >= 8 && d <= 60;
+        }
+        if (ok) cands.push_back({&f, (strong ? 1000 : 0) + f.count});
+    }
+    // confirmed finders first, then by the amount of weak evidence
+    std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.prio > b.prio; });
+    const double budget = (effort >= 2 ? 1.0 : 0.35) * W * H;
+    double area = 0;
+    std::vector<Roi> out;
+    for (const Cand& c : cands) {
+        const FinderPattern& f = *c.f;
+        bool covered = false;
+        for (const Roi& r : out)
+            if (f.x >= r.x0 + 8 * f.moduleSize && f.x < r.x1 - 8 * f.moduleSize &&
+                f.y >= r.y0 + 8 * f.moduleSize && f.y < r.y1 - 8 * f.moduleSize)
+                covered = true;
+        if (covered) continue;
+        int rad = (int)std::ceil(45 * f.moduleSize + 8);
+        Roi r{std::max(0, (int)f.x - rad), std::max(0, (int)f.y - rad), std::min(W, (int)f.x + rad),
+              std::min(H, (int)f.y + rad), c.prio};
+        double a = (double)(r.x1 - r.x0) * (r.y1 - r.y0);
+        if (area + a > budget) break;
+        area += a;
+        out.push_back(r);
+    }
+    return out;
+}
+
+struct PassConfig {
+    int effort;
+    int formats;
+    int maxSymbols;
+    BinarizerParams bin;
+    int rowStep;
+};
+
+Result toResult(const SymbolResult& s, bool inverted, double scale, PointF offset) {
+    Result r;
+    const GridResult& g = s.grid;
+    r.format = g.type == SymbolType::QR ? QR : MicroQR;
+    r.version = g.version;
+    if (g.type == SymbolType::QR) {
+        r.ecLevel = "LMQH"[g.ecLevel];
+    } else {
+        r.ecLevel = g.version == 1 ? 'D' : "LMQ"[g.ecLevel];
+    }
+    r.mask = g.mask;
+    r.mirrored = g.mirrored;
+    r.inverted = inverted;
+    for (int i = 0; i < 4; ++i)
+        r.corners[i] = Point{(float)(s.corners[i].x * scale + offset.x),
+                             (float)(s.corners[i].y * scale + offset.y)};
+    r.text = g.content.text;
+    r.bytes = g.content.bytes;
+    r.eci = g.content.eci;
+    r.saIndex = g.content.saIndex;
+    r.saCount = g.content.saCount;
+    r.saParity = g.content.saParity;
+    r.errorsCorrected = g.errorsCorrected;
+    r.moduleSize = (float)(s.moduleSize * scale);
+    return r;
+}
+
+bool duplicate(const std::vector<Result>& res, const Result& r) {
+    for (const Result& o : res) {
+        if (o.format != r.format || o.bytes != r.bytes) continue;
+        float cx = 0, cy = 0, ox = 0, oy = 0;
+        for (int i = 0; i < 4; ++i) {
+            cx += r.corners[i].x;
+            cy += r.corners[i].y;
+            ox += o.corners[i].x;
+            oy += o.corners[i].y;
+        }
+        float d = std::hypot((cx - ox) / 4, (cy - oy) / 4);
+        if (d < 4 * std::max(1.f, r.moduleSize) * 3) return true;
+    }
+    return false;
+}
+
+constexpr double kTinyModule = 2.5;
+
+void runPass(const GrayView& g, const BitImage& bin, const PassConfig& pc, bool inverted,
+             double scale, PointF offset, std::vector<Result>& results,
+             std::vector<FinderPattern>* seeds, int* nStrong = nullptr) {
+    FinderParams fp;
+    fp.rowStep = pc.rowStep;
+    fp.weakMaxModule = seeds ? kTinyModule : 0;
+    std::vector<FinderPattern> weak;
+    std::vector<FinderPattern> finders = findFinderPatterns(bin, fp, seeds ? &weak : nullptr);
+    if (seeds) {
+        // weak candidates first, confirmed (strong) ones at the end; count stored in nStrong
+        *seeds = weak;
+        int strong = 0;
+        for (const FinderPattern& f : finders)
+            if (f.moduleSize < kTinyModule) {
+                seeds->push_back(f);
+                ++strong;
+            }
+        if (nStrong) *nStrong = strong;
+    }
+    if (finders.empty()) return;
+    std::stable_sort(finders.begin(), finders.end(),
+                     [](const FinderPattern& a, const FinderPattern& b) { return a.count > b.count; });
+    const size_t maxFinders = pc.effort >= 2 ? 300 : 160;
+    if (finders.size() > maxFinders) finders.resize(maxFinders);
+    const int n = (int)finders.size();
+    QRSCAN_LOG("pass %dx%d inv=%d scale=%.0f: %d finders\n", g.width, g.height, inverted, scale, n);
+    for (int i = 0; i < n && i < 40; ++i)
+        QRSCAN_LOG("  finder %d: (%.1f, %.1f) m=%.2f n=%d\n", i, finders[i].x, finders[i].y,
+                   finders[i].moduleSize, finders[i].count);
+
+    ReaderConfig rc;
+    rc.effort = pc.effort;
+    SymbolReader reader(g, bin, rc);
+    std::vector<uint8_t> used(n, 0);
+    auto limitReached = [&]() { return pc.maxSymbols > 0 && (int)results.size() >= pc.maxSymbols; };
+    auto markInside = [&](const SymbolResult& s) {
+        for (int i = 0; i < n; ++i)
+            if (!used[i] && insideQuad(s.corners, PointF(finders[i].x, finders[i].y), 2 * s.moduleSize))
+                used[i] = 1;
+    };
+
+    if (pc.formats & QR) {
+        std::vector<uint8_t> compat((size_t)n * n, 0);
+        for (int i = 0; i < n; ++i)
+            for (int j = i + 1; j < n; ++j)
+                compat[(size_t)i * n + j] = compat[(size_t)j * n + i] =
+                    pairCompatible(finders[i], finders[j]);
+        std::vector<Triple> triples;
+        for (int i = 0; i < n; ++i)
+            for (int j = i + 1; j < n; ++j) {
+                if (!compat[(size_t)i * n + j]) continue;
+                for (int k = j + 1; k < n; ++k) {
+                    if (!compat[(size_t)i * n + k] || !compat[(size_t)j * n + k]) continue;
+                    Triple t;
+                    if (makeTriple(finders, i, j, k, t)) triples.push_back(t);
+                }
+            }
+        std::sort(triples.begin(), triples.end(),
+                  [](const Triple& a, const Triple& b) { return a.score < b.score; });
+        const int maxAttempts = pc.effort == 0 ? 24 : pc.effort == 1 ? 96 : 400;
+        int attempts = 0;
+        for (const Triple& t : triples) {
+            if (used[t.a] || used[t.b] || used[t.c]) continue;
+            if (++attempts > maxAttempts) break;
+            SymbolResult s;
+            QRSCAN_LOG(" triple %d %d %d score=%.3f\n", t.a, t.b, t.c, t.score);
+            if (reader.readQr(finders[t.a], finders[t.b], finders[t.c], s)) {
+                used[t.a] = used[t.b] = used[t.c] = 1;
+                markInside(s);
+                Result r = toResult(s, inverted, scale, offset);
+                if (!duplicate(results, r)) results.push_back(std::move(r));
+                if (limitReached()) return;
+            }
+        }
+    }
+    if (pc.formats & MicroQR) {
+        const int maxAttempts = pc.effort == 0 ? 16 : pc.effort == 1 ? 64 : 256;
+        int attempts = 0;
+        for (int i = 0; i < n; ++i) {
+            if (used[i]) continue;
+            if (++attempts > maxAttempts) break;
+            SymbolResult s;
+            if (reader.readMicroQr(finders[i], s)) {
+                used[i] = 1;
+                markInside(s);
+                Result r = toResult(s, inverted, scale, offset);
+                if (!duplicate(results, r)) results.push_back(std::move(r));
+                if (limitReached()) return;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+std::vector<Result> decode(const uint8_t* gray, int width, int height, int stride,
+                           const Options& opt) {
+    std::vector<Result> results;
+    if (!gray || width < 15 || height < 15) return results;
+    if (stride <= 0) stride = width;
+    GrayView view{gray, width, height, stride};
+    PassConfig pc;
+    pc.effort = std::clamp((int)opt.effort, 0, 2);
+    pc.formats = opt.formats ? opt.formats : AllFormats;
+    pc.maxSymbols = opt.maxSymbols;
+    pc.rowStep = pc.effort == 0 ? 2 : 1;
+
+    BitImage bin;
+    binarize(view, pc.bin, bin);
+    std::vector<FinderPattern> seeds, seedsInv;
+    int nStrong = 0, nStrongInv = 0;
+    const bool tiny = pc.effort >= 1;
+    runPass(view, bin, pc, false, 1.0, PointF(0, 0), results, tiny ? &seeds : nullptr, &nStrong);
+    if (!results.empty()) return results;
+    auto invertImage = [](const GrayView& v, GrayImage& out) {
+        out.width = v.width;
+        out.height = v.height;
+        out.pixels.resize((size_t)v.width * v.height);
+        for (int y = 0; y < v.height; ++y) {
+            const uint8_t* s = v.row(y);
+            uint8_t* d = out.pixels.data() + (size_t)y * v.width;
+            for (int x = 0; x < v.width; ++x) d[x] = 255 - s[x];
+        }
+    };
+    GrayImage inv;
+    if (opt.tryInvert) {
+        invertImage(view, inv);
+        invertBits(bin);  // the local threshold is symmetric, no need to binarise again
+        runPass(inv.view(), bin, pc, true, 1.0, PointF(0, 0), results, tiny ? &seedsInv : nullptr,
+                &nStrongInv);
+        if (!results.empty()) return results;
+    }
+    if (pc.effort == 0) return results;
+    // tiny symbols: 2x super-resolution of the regions around small finder candidates
+    auto roiPass = [&](const GrayView& src, const std::vector<FinderPattern>& sd, int strong,
+                       bool inverted) {
+        for (const FinderPattern& f : sd)
+            QRSCAN_LOG(" seed (%.1f,%.1f) m=%.2f n=%d\n", f.x, f.y, f.moduleSize, f.count);
+        for (const Roi& r : tinyRois(sd, strong, width, height, pc.effort)) {
+            QRSCAN_LOG(" roi [%d,%d]-[%d,%d] seeds=%d\n", r.x0, r.y0, r.x1, r.y1, r.seeds);
+            GrayImage up;
+            upscale2(src, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0, up);
+            BitImage binUp;
+            binarize(up.view(), pc.bin, binUp);
+            QRSCAN_LOG(" roi upscaled %dx%d inverted=%d\n", up.width, up.height, (int)inverted);
+            runPass(up.view(), binUp, pc, inverted, 0.5, PointF(r.x0, r.y0), results, nullptr);
+            if (!results.empty() && pc.maxSymbols == 1) return;
+        }
+    };
+    if (!seeds.empty()) {
+        roiPass(view, seeds, nStrong, false);
+        if (!results.empty()) return results;
+    }
+    if (opt.tryInvert && !seedsInv.empty()) {
+        roiPass(inv.view(), seedsInv, nStrongInv, true);
+        if (!results.empty()) return results;
+    }
+    // large modules / heavy noise: half resolution
+    if (std::min(width, height) >= 160) {
+        GrayImage half;
+        downscale2(view, half);
+        BitImage binH;
+        binarize(half.view(), pc.bin, binH);
+        runPass(half.view(), binH, pc, false, 2.0, PointF(0, 0), results, nullptr);
+        if (!results.empty()) return results;
+        if (opt.tryInvert) {
+            GrayImage halfInv;
+            invertImage(half.view(), halfInv);
+            invertBits(binH);
+            runPass(halfInv.view(), binH, pc, true, 2.0, PointF(0, 0), results, nullptr);
+            if (!results.empty()) return results;
+        }
+    }
+    if (pc.effort >= 2) {
+        // alternative binariser: smaller neighbourhood for tiny, dense symbols
+        PassConfig pc2 = pc;
+        pc2.bin.radius = 1;
+        pc2.bin.minContrast = 12;
+        BitImage bin2;
+        binarize(view, pc2.bin, bin2);
+        runPass(view, bin2, pc2, false, 1.0, PointF(0, 0), results, nullptr);
+        if (!results.empty()) return results;
+    }
+    return results;
+}
+
+const char* versionString() { return kVersion; }
+
+}  // namespace qrscan
+
+// ------------------------------------------------------------------ C API
+
+struct qrscan_results {
+    std::vector<qrscan::Result> storage;
+    std::vector<qrscan_result> items;
+};
+
+extern "C" {
+
+void qrscan_default_options(qrscan_options* opt) {
+    if (!opt) return;
+    opt->formats = QRSCAN_FORMAT_ALL;
+    opt->effort = QRSCAN_EFFORT_NORMAL;
+    opt->try_invert = 1;
+    opt->max_symbols = 0;
+}
+
+qrscan_results* qrscan_decode_gray(const uint8_t* data, int width, int height, int stride,
+                                   const qrscan_options* opt) {
+    qrscan_options o;
+    qrscan_default_options(&o);
+    if (opt) o = *opt;
+    qrscan::Options cpp;
+    cpp.formats = o.formats;
+    cpp.effort = (qrscan::Effort)o.effort;
+    cpp.tryInvert = o.try_invert != 0;
+    cpp.maxSymbols = o.max_symbols;
+    auto* res = new (std::nothrow) qrscan_results;
+    if (!res) return nullptr;
+    try {
+        res->storage = qrscan::decode(data, width, height, stride, cpp);
+    } catch (...) {
+        res->storage.clear();
+    }
+    res->items.resize(res->storage.size());
+    for (size_t i = 0; i < res->storage.size(); ++i) {
+        const qrscan::Result& r = res->storage[i];
+        qrscan_result& c = res->items[i];
+        c.format = r.format == qrscan::QR ? QRSCAN_FORMAT_QR : QRSCAN_FORMAT_MICROQR;
+        c.version = r.version;
+        c.ec_level = r.ecLevel;
+        c.mask = r.mask;
+        c.mirrored = r.mirrored;
+        c.inverted = r.inverted;
+        for (int k = 0; k < 4; ++k) {
+            c.corners[k].x = r.corners[k].x;
+            c.corners[k].y = r.corners[k].y;
+        }
+        c.text = r.text.c_str();
+        c.text_len = r.text.size();
+        c.bytes = r.bytes.data();
+        c.bytes_len = r.bytes.size();
+        c.eci = r.eci;
+        c.sa_index = r.saIndex;
+        c.sa_count = r.saCount;
+        c.sa_parity = r.saParity;
+        c.errors_corrected = r.errorsCorrected;
+        c.module_size = r.moduleSize;
+    }
+    return res;
+}
+
+int qrscan_results_count(const qrscan_results* res) { return res ? (int)res->items.size() : 0; }
+
+const qrscan_result* qrscan_results_get(const qrscan_results* res, int index) {
+    if (!res || index < 0 || index >= (int)res->items.size()) return nullptr;
+    return &res->items[index];
+}
+
+void qrscan_results_free(qrscan_results* res) { delete res; }
+
+const char* qrscan_version_string(void) { return qrscan::versionString(); }
+
+}  // extern "C"

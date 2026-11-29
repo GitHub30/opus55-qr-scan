@@ -1,0 +1,10 @@
+build/
+*.so
+*.pyd
+*.o
+__pycache__/
+*.egg-info/
+python/build/
+dist/
+bench/out/
+bench/data/

@@ -44,6 +44,12 @@ CATEGORY_JA = {
     "hd_frame": "HD フレーム",
     "negative": "コードなし画像",
 }
+REAL_JA = {
+    "blurred": "ぼけ", "bright_spots": "反射スポット", "brightness": "明るさ", "close": "接写",
+    "curved": "曲面", "damaged": "汚れ・損傷", "glare": "グレア", "high_version": "高バージョン",
+    "lots": "多数（1枚60個）", "monitor": "画面撮影", "nominal": "標準", "noncompliant": "規格外",
+    "pathological": "異常例", "perspective": "射影", "rotations": "回転", "shadows": "影",
+}
 
 
 def setup_fonts():
@@ -135,8 +141,26 @@ def chart_module_size(rows, decs, colors, out):
     return path
 
 
-def chart_heatmap(rows, decs, cats, out):
-    agg = cat_rates(rows, decs, cats)
+def real_rates(rows, decs):
+    """BoofCV rows: level -> decoder -> [correct, expected, ms*images, images, fp]."""
+    agg = {}
+    for r in rows:
+        if r["category"] != "boofcv":
+            continue
+        a = agg.setdefault(r["level"], {}).setdefault(r["decoder"], [0, 0, 0.0, 0, 0])
+        a[0] += r["correct"]
+        a[1] += r["expected"]
+        a[2] += r["ms_mean"] * r["images"]
+        a[3] += r["images"]
+        a[4] += r["fp"]
+    return agg
+
+
+def chart_heatmap(rows, decs, cats, out, agg=None, labels=None, title="カテゴリ別の認識率 (%)",
+                  fname="categories.png"):
+    if agg is None:
+        agg = cat_rates(rows, decs, cats)
+    labels = labels or CATEGORY_JA
     cats = [c for c in cats if c in agg and c != "negative"]
     if not cats:
         return None
@@ -160,13 +184,13 @@ def chart_heatmap(rows, decs, cats, out):
     ax.set_xticklabels(decs, fontsize=9)
     ax.xaxis.tick_top()
     ax.set_yticks([i + 0.46 for i in range(len(cats))])
-    ax.set_yticklabels([CATEGORY_JA.get(c, c) for c in cats], fontsize=9)
-    for s in ax.spines.values():
-        s.set_visible(False)
+    ax.set_yticklabels([labels.get(c, c) for c in cats], fontsize=9)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
     ax.tick_params(length=0)
-    ax.set_title("カテゴリ別の認識率 (%)", loc="left", fontsize=11, pad=24)
+    ax.set_title(title, loc="left", fontsize=11, pad=24)
     fig.tight_layout()
-    path = os.path.join(out, "categories.png")
+    path = os.path.join(out, fname)
     fig.savefig(path, facecolor="white")
     plt.close(fig)
     return path
@@ -255,8 +279,8 @@ def fmt_rate(r):
     return "—" if r is None else "%.1f" % (100.0 * r)
 
 
-def markdown(res, decs, cats, ov, charts):
-    rows = res["rows"]
+def markdown(res, decs, cats, ov, charts, ragg=None):
+    rows = [r for r in res["rows"] if r["category"] != "boofcv"]
     m = res["meta"]
     L = []
     L.append("# QR コード読み取りベンチマーク結果\n")
@@ -266,11 +290,36 @@ def markdown(res, decs, cats, ov, charts):
     L.append("- ライブラリ: " + ", ".join("%s %s" % (k, v) for k, v in m["versions"].items() if v))
     L.append("")
     L.append("## 総合\n")
-    L.append("| デコーダ | QR カテゴリ平均認識率 | 平均処理時間 (ms) | 誤認識 (件) |")
-    L.append("|---|---:|---:|---:|")
+    real_tot = {}
+    if ragg:
+        for d in decs:
+            c = e = n = 0
+            t = 0.0
+            for lv in ragg.values():
+                v = lv.get(d)
+                if v:
+                    c += v[0]
+                    e += v[1]
+                    t += v[2]
+                    n += v[3]
+            rates = [100.0 * lv[d][0] / lv[d][1] for lv in ragg.values() if d in lv and lv[d][1]]
+            real_tot[d] = (100.0 * c / e if e else float("nan"),
+                           sum(rates) / len(rates) if rates else float("nan"),
+                           t / n if n else float("nan"))
+    head = "| デコーダ | 合成: QR カテゴリ平均認識率 | 合成: 平均処理時間 (ms) | 誤認識 (件) |"
+    sep = "|---|---:|---:|---:|"
+    if real_tot:
+        head += " 実写: 全コード認識率 | 実写: カテゴリ平均 | 実写: 平均処理時間 (ms) |"
+        sep += "---:|---:|---:|"
+    L.append(head)
+    L.append(sep)
     for d in decs:
         o = ov[d]
-        L.append("| %s | %.1f%% | %.2f | %d |" % (d, o["macro"], o["ms"], o["fp"]))
+        line = "| %s | %.1f%% | %.2f | %d |" % (d, o["macro"], o["ms"], o["fp"])
+        if real_tot:
+            rt = real_tot.get(d)
+            line += (" %.1f%% | %.1f%% | %.1f |" % rt) if rt else " — | — | — |"
+        L.append(line)
     L.append("")
     for name, path in charts:
         if path:
@@ -299,6 +348,18 @@ def markdown(res, decs, cats, ov, charts):
             n = next(iter(by[c][lv].values()))["images"]
             L.append("| %s (n=%d) | " % (lv, n) + " | ".join(cells) + " |")
         L.append("")
+    if ragg:
+        L.append("### 実写データセット (BoofCV qrcodes_v3)\n")
+        L.append("| カテゴリ | " + " | ".join(decs) + " |")
+        L.append("|---|" + "---:|" * len(decs))
+        for lv in sorted(ragg):
+            cells = []
+            for d in decs:
+                v = ragg[lv].get(d)
+                cells.append("%.1f / %.1f" % (100.0 * v[0] / v[1], v[2] / v[3]) if v and v[1] else "—")
+            n = next(iter(ragg[lv].values()))
+            L.append("| %s (%d 枚, %d 個) | " % (REAL_JA.get(lv, lv), n[3], n[1]) + " | ".join(cells) + " |")
+        L.append("")
     return "\n".join(L)
 
 
@@ -319,16 +380,22 @@ def main():
     colors = color_of(decs)
     cats = []
     for r in rows:
-        if r["category"] not in cats:
+        if r["category"] not in cats and r["category"] != "boofcv":
             cats.append(r["category"])
     ov = overall(rows, decs, cats)
+    ragg = real_rates(rows, decs)
+    rcats = sorted(ragg)
     charts = [
         ("精度と速度", chart_pareto(ov, decs, out)),
         ("極小コード", chart_module_size(rows, decs, colors, out)),
         ("カテゴリ別", chart_heatmap(rows, decs, cats, out)),
         ("処理時間", chart_speed(rows, decs, cats, out)),
     ]
-    md = markdown(res, decs, cats, ov, charts)
+    if ragg:
+        charts.append(("実写", chart_heatmap(rows, decs, rcats, out, agg=ragg, labels=REAL_JA,
+                                            title="実写データセット (BoofCV) の認識率 (%)",
+                                            fname="real_photos.png")))
+    md = markdown(res, decs, cats, ov, charts, ragg)
     with open(os.path.join(out, "report.md"), "w") as f:
         f.write(md)
     print(md[:3000])

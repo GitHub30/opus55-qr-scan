@@ -76,9 +76,9 @@ bool makeTriple(const std::vector<FinderPattern>& f, int i, int j, int k, Triple
     double L1 = dist(A, Bp), L2 = dist(A, Cp);
     if (L1 <= 0 || L2 <= 0) return false;
     double cosA = dot(Bp - A, Cp - A) / (L1 * L2);
-    if (std::fabs(cosA) > 0.45) return false;
+    if (std::fabs(cosA) > 0.6) return false;  // strong perspective: 53..127 degrees
     double r = std::max(L1, L2) / std::min(L1, L2);
-    if (r > 1.8) return false;
+    if (r > 2.0) return false;
     double mMax = std::max({p[0]->moduleSize, p[1]->moduleSize, p[2]->moduleSize});
     double mMin = std::min({p[0]->moduleSize, p[1]->moduleSize, p[2]->moduleSize});
     if (mMax > 2.2 * mMin) return false;

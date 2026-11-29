@@ -1,6 +1,10 @@
 // Finder pattern detection.
 #include "finder.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
 #define QRSCAN_SSE2 1
@@ -121,49 +125,103 @@ struct Detector {
     std::vector<FinderPattern> found;
     std::vector<FinderPattern>* weak = nullptr;
     double weakMax = 0;
+    int row = 0;  // scan line being processed
 
-    explicit Detector(const BitImage& b) : bin(b) {}
+    // Spatial index of `found` (cells of kCell pixels). The merge lookups below return
+    // the first matching pattern in insertion order, exactly like a linear scan, but
+    // only visit the cells a match can lie in: texture such as moire on screen photos
+    // yields thousands of candidates, and linear scans made detection quadratic.
+    static constexpr int kCell = 16;
+    int gw = 1, gh = 1;
+    std::vector<std::vector<int>> grid;
+    std::vector<int> cellOf;
+    size_t weakLo = 0;  // weak candidates before this index can no longer be matched
+
+    explicit Detector(const BitImage& b) : bin(b) {
+        gw = b.width / kCell + 1;
+        gh = b.height / kCell + 1;
+        grid.resize((size_t)gw * gh);
+    }
+
+    int cellX(double x) const { return std::clamp((int)std::floor(x / kCell), 0, gw - 1); }
+    int cellY(double y) const { return std::clamp((int)std::floor(y / kCell), 0, gh - 1); }
+
+    // smallest index i with |x - found[i].x| < rx, |y - found[i].y| < ry and pred(found[i])
+    template <class Pred>
+    int firstMatch(double x, double y, double rx, double ry, Pred pred) const {
+        const int x0 = cellX(x - rx), x1 = cellX(x + rx), y0 = cellY(y - ry), y1 = cellY(y + ry);
+        int best = -1;
+        for (int cy = y0; cy <= y1; ++cy)
+            for (int cx = x0; cx <= x1; ++cx)
+                for (int i : grid[(size_t)cy * gw + cx])
+                    if ((best < 0 || i < best) && pred(found[i])) best = i;
+        return best;
+    }
+
+    void place(int i) {
+        const int c = cellY(found[i].y) * gw + cellX(found[i].x);
+        if (i < (int)cellOf.size()) {
+            if (cellOf[i] == c) return;
+            auto& v = grid[cellOf[i]];
+            v.erase(std::find(v.begin(), v.end(), i));
+            cellOf[i] = c;
+        } else {
+            cellOf.push_back(c);
+        }
+        grid[c].push_back(i);
+    }
 
     void addWeak(double x, double y, double m) {
         if (!weak || m >= weakMax) return;
-        for (auto& f : *weak)
+        // A weak hit lies at most 6 weakMax + 3 above the scan line (vertical centre
+        // offset) and matches within 4 m + 2 < 4 weakMax + 2: candidates further up
+        // can never be matched again.
+        std::vector<FinderPattern>& w = *weak;
+        const double dead = row - (10 * weakMax + 6);
+        while (weakLo < w.size() && w[weakLo].y < dead) ++weakLo;
+        for (size_t i = weakLo; i < w.size(); ++i) {
+            FinderPattern& f = w[i];
             if (std::fabs(x - f.x) < 4 * m + 2 && std::fabs(y - f.y) < 4 * m + 2) {
                 ++f.count;
                 return;
             }
+        }
         FinderPattern f;
         f.x = x;
         f.y = y;
         f.moduleSize = m;
         f.count = 1;
-        weak->push_back(f);
+        w.push_back(f);
     }
 
     // returns true if the candidate was absorbed by an existing pattern
     bool absorb(double x, double y, double m) {
-        for (auto& f : found) {
+        // a match has moduleSize < 1.8 m, hence lim < 1.8 m
+        const int i = firstMatch(x, y, 2.16 * m, 3.6 * m, [&](const FinderPattern& f) {
             double lim = std::max(f.moduleSize, m);
-            if (std::fabs(x - f.x) < 1.2 * lim && std::fabs(y - f.y) < 2.0 * lim &&
-                m < 1.8 * f.moduleSize && f.moduleSize < 1.8 * m) {
-                ++f.count;
-                return true;
-            }
-        }
-        return false;
+            return std::fabs(x - f.x) < 1.2 * lim && std::fabs(y - f.y) < 2.0 * lim &&
+                   m < 1.8 * f.moduleSize && f.moduleSize < 1.8 * m;
+        });
+        if (i < 0) return false;
+        ++found[i].count;
+        return true;
     }
 
     void add(double x, double y, double m) {
-        for (auto& f : found) {
+        const int i = firstMatch(x, y, 1.44 * m + 1, 1.44 * m + 1, [&](const FinderPattern& f) {
             double lim = std::max(f.moduleSize, m);
-            if (std::fabs(x - f.x) < 0.8 * lim + 1 && std::fabs(y - f.y) < 0.8 * lim + 1 &&
-                m < 1.8 * f.moduleSize && f.moduleSize < 1.8 * m) {
-                double n = f.count;
-                f.x = (f.x * n + x) / (n + 1);
-                f.y = (f.y * n + y) / (n + 1);
-                f.moduleSize = (f.moduleSize * n + m) / (n + 1);
-                ++f.count;
-                return;
-            }
+            return std::fabs(x - f.x) < 0.8 * lim + 1 && std::fabs(y - f.y) < 0.8 * lim + 1 &&
+                   m < 1.8 * f.moduleSize && f.moduleSize < 1.8 * m;
+        });
+        if (i >= 0) {
+            FinderPattern& f = found[i];
+            double n = f.count;
+            f.x = (f.x * n + x) / (n + 1);
+            f.y = (f.y * n + y) / (n + 1);
+            f.moduleSize = (f.moduleSize * n + m) / (n + 1);
+            ++f.count;
+            place(i);
+            return;
         }
         FinderPattern f;
         f.x = x;
@@ -171,6 +229,7 @@ struct Detector {
         f.moduleSize = m;
         f.count = 1;
         found.push_back(f);
+        place((int)found.size() - 1);
     }
 
     void candidate(int y, int xCenterRunStart, int centerRunLen, double mh) {
@@ -222,6 +281,7 @@ struct Detector {
         const int W = bin.width, H = bin.height;
         std::vector<int> len(W + 1), start(W + 1);
         for (int y = 0; y < H; y += rowStep) {
+            row = y;
             const uint8_t* r = bin.row(y);
             int n = 0, st = 0;
             uint8_t cur = r[0];

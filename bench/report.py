@@ -132,7 +132,7 @@ def chart_module_size(rows, decs, colors, out):
     ax.set_xlabel("モジュールサイズ（ピクセル / モジュール）")
     ax.set_ylabel("認識率 (%)")
     ax.set_ylim(-3, 103)
-    ax.set_title("極小 QR コードの認識率（回転・ぼけ σ=0.4px・ノイズ σ=2）", loc="left", fontsize=11,
+    ax.set_title("極小 QR コードの認識率（合成データ: 回転・ぼけ σ=0.4px・ノイズ σ=2）", loc="left", fontsize=11,
                  pad=44)
     ax.legend(frameon=False, ncol=min(4, len(decs)), loc="lower left", bbox_to_anchor=(0, 1.0),
               fontsize=9, handlelength=1.8, columnspacing=1.4, numpoints=1)
@@ -158,7 +158,7 @@ def real_rates(rows, decs):
     return agg
 
 
-def chart_heatmap(rows, decs, cats, out, agg=None, labels=None, title="カテゴリ別の認識率 (%)",
+def chart_heatmap(rows, decs, cats, out, agg=None, labels=None, title="合成データのカテゴリ別認識率 (%)",
                   fname="categories.png"):
     if agg is None:
         agg = cat_rates(rows, decs, cats)
@@ -214,18 +214,18 @@ def chart_speed(rows, decs, cats, out):
         for y, d in zip(ys, decs):
             if data[d][1]:
                 xs.append(data[d][0] / data[d][1])
-                yy.append(y)
+                yy.append(y + (-0.17 if series == 0 else 0.17))  # equal times must not hide a mark
         ax.scatter(xs, yy, s=46, color=col, marker=mk, label=lab, zorder=3, edgecolors="white",
                    linewidths=1.2)
         for x, y in zip(xs, yy):
             ax.annotate("%.2f" % x if x < 10 else "%.0f" % x, (x, y), textcoords="offset points",
-                        xytext=(0, 8 if series == 0 else -14), ha="center", fontsize=8, color=INK2)
+                        xytext=(7, 0), ha="left", va="center", fontsize=8, color=INK2)
     ax.set_xscale("log")
     ax.set_yticks(ys)
     ax.set_yticklabels(decs)
     ax.set_ylim(len(decs) - 0.25, -0.75)
     ax.set_xlabel("1 画像あたりの平均処理時間 (ms, 対数軸, 単一スレッド)")
-    ax.set_title("処理時間", loc="left", fontsize=11)
+    ax.set_title("処理時間（合成データ）", loc="left", fontsize=11)
     ax.legend(frameon=False, loc="upper right", fontsize=9)
     fig.tight_layout()
     path = os.path.join(out, "speed.png")
@@ -271,7 +271,7 @@ def chart_pareto(ov, decs, out, colors):
     ax.set_xscale("log")
     ax.set_xlabel("平均処理時間 (ms / 画像, 対数軸)  ← 速い")
     ax.set_ylabel("QR カテゴリ平均の認識率 (%)  ↑ 高精度")
-    ax.set_title("精度と速度", loc="left", fontsize=11)
+    ax.set_title("精度と速度（合成データ）", loc="left", fontsize=11)
     ax.set_ylim(0, 100)
     fig.tight_layout()
     path = os.path.join(out, "pareto.png")

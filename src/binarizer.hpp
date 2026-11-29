@@ -15,9 +15,16 @@ struct BinarizerParams {
     int adaptiveMinContrast = 18;  // contrast the 3x3-block window needs to be used
 };
 
+struct BinarizeStats {
+    // blocks whose small window holds low-contrast detail that the large window's
+    // stronger contrast overrode (signature of a faint symbol next to bold surroundings)
+    int lowContrastBlocks = 0;
+};
+
 // Mid-range threshold of a (2r+1)^2 block neighbourhood; low-contrast blocks
 // take the threshold of the nearest block with sufficient contrast.
-void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out);
+void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out,
+              BinarizeStats* stats = nullptr);
 
 // Inverts a binary image in place.
 void invertBits(BitImage& img);

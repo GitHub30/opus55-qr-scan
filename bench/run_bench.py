@@ -7,7 +7,8 @@
 
 Accuracy = correctly decoded symbols / expected symbols (exact text match).
 False positives = decoded strings that are not among the expected payloads.
-Time = median of --repeat runs per image (single thread, decode call only).
+Time = minimum of --repeat runs per image (single thread, decode call only); the
+decoders are interleaved per image so that machine load affects all of them alike.
 """
 from __future__ import annotations
 
@@ -81,29 +82,37 @@ def run(args):
         # warm-up (lazy initialisation inside libraries)
         for d in decs:
             d.decode(samples[0].image)
-        for d in decs:
-            agg = collections.defaultdict(lambda: {"images": 0, "expected": 0, "correct": 0, "fp": 0,
-                                                   "fp_images": 0, "times": [], "full": 0})
-            for s in samples:
-                if s.micro and not d.supports_micro:
-                    continue
-                times = []
-                got = None
-                for r in range(args.repeat):
+        aggs = {d.name: collections.defaultdict(lambda: {"images": 0, "expected": 0, "correct": 0, "fp": 0,
+                                                         "fp_images": 0, "times": [], "full": 0})
+                for d in decs}
+        # Images in the outer loop, decoders interleaved (rotating order) so that load
+        # fluctuations of the machine affect every decoder alike.
+        for si, s in enumerate(samples):
+            order = decs[si % len(decs):] + decs[:si % len(decs)]
+            outs = {}
+            times = {d.name: [] for d in order}
+            for r in range(args.repeat):
+                for d in order:
+                    if s.micro and not d.supports_micro:
+                        continue
                     t = time.perf_counter()
                     out = d.decode(s.image)
-                    times.append(time.perf_counter() - t)
-                    if got is None:
-                        got = out
-                c, fp = score(s.texts, got)
-                a = agg[s.level]
+                    times[d.name].append(time.perf_counter() - t)
+                    outs.setdefault(d.name, out)
+            for d in order:
+                if d.name not in outs:
+                    continue
+                c, fp = score(s.texts, outs[d.name])
+                a = aggs[d.name][s.level]
                 a["images"] += 1
                 a["expected"] += len(s.texts)
                 a["correct"] += c
                 a["fp"] += fp
                 a["fp_images"] += 1 if fp else 0
                 a["full"] += 1 if c == len(s.texts) else 0
-                a["times"].append(statistics.median(times))
+                a["times"].append(min(times[d.name]))
+        for d in decs:
+            agg = aggs[d.name]
             for level, a in agg.items():
                 ts = sorted(a["times"])
                 row = {

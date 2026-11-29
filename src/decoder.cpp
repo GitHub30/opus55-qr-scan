@@ -146,6 +146,11 @@ std::vector<Roi> tinyRois(const std::vector<FinderPattern>& seeds, int nStrong, 
     // confirmed finders first, then by the amount of weak evidence
     std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.prio > b.prio; });
     const double budget = (effort >= 2 ? 1.0 : 0.35) * W * H;
+    static const int envMax = [] {
+        const char* e = std::getenv("QRSCAN_MAX_ROIS");
+        return e ? std::atoi(e) : 0;
+    }();
+    const int maxRois = envMax > 0 ? envMax : (effort >= 2 ? 64 : 3);
     double area = 0;
     std::vector<Roi> out;
     for (const Cand& c : cands) {
@@ -163,6 +168,7 @@ std::vector<Roi> tinyRois(const std::vector<FinderPattern>& seeds, int nStrong, 
         if (area + a > budget) break;
         area += a;
         out.push_back(r);
+        if ((int)out.size() >= maxRois) break;
     }
     return out;
 }
@@ -174,6 +180,7 @@ struct PassConfig {
     BinarizerParams bin;
     int rowStep;
     bool fallback = false;  // later passes get a smaller attempt budget
+    int minFinderCount = 0; // drop finder candidates with fewer supporting scan lines
 };
 
 Result toResult(const SymbolResult& s, bool inverted, double scale, PointF offset) {
@@ -245,7 +252,9 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
     }
     // a finder of >= 1.6 px modules spans several scan lines; single hits are mostly noise
     finders.erase(std::remove_if(finders.begin(), finders.end(),
-                                 [](const FinderPattern& f) { return f.count < 2 && f.moduleSize >= 1.6; }),
+                                 [&](const FinderPattern& f) {
+                                     return (f.count < 2 && f.moduleSize >= 1.6) || f.count < pc.minFinderCount;
+                                 }),
                   finders.end());
     if (nFinders) *nFinders = (int)finders.size();
     if (finders.empty()) return;
@@ -403,7 +412,9 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
         QRSCAN_LOG("noise %.1f: smoothing, minContrast %d\n", noise, pc.bin.minContrast);
     }
     BitImage bin;
-    binarize(view, pc.bin, bin);
+    BinarizeStats bstats;
+    binarize(view, pc.bin, bin, &bstats);
+    QRSCAN_LOG("low-contrast blocks %d\n", bstats.lowContrastBlocks);
     std::vector<FinderPattern> seeds, seedsInv;
     int nStrong = 0, nStrongInv = 0;
     const bool tiny = pc.effort >= 1;
@@ -443,7 +454,11 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
             if (!results.empty() && pc.maxSymbols == 1) return;
         }
     };
-    if (!seeds.empty()) {
+    static const bool needStrong = [] {
+        const char* e = std::getenv("QRSCAN_ROI_STRONG");
+        return e && *e == '1';
+    }();
+    if (!seeds.empty() && (!needStrong || nStrong > 0 || pc.effort >= 2)) {
         roiPass(view, seeds, nStrong, false);
         if (!results.empty()) { QRSCAN_STAT("tiny"); return results; }
     }
@@ -453,10 +468,16 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
         if (!results.empty()) { QRSCAN_STAT("tiny-inv"); return results; }
     }
     // low contrast against a bright or dark surrounding: local-mean threshold
-    {
+    static const bool noMean = [] {
+        const char* e = std::getenv("QRSCAN_NO_MEAN");
+        return e && *e == '1';
+    }();
+    if (!noMean && pc.effort >= 2) {
         PassConfig pcm = pc;
         pcm.bin.meanWeight = 4;
         pcm.fallback = true;
+        pcm.minFinderCount = 3;  // textures produce many weakly supported candidates here
+        pcm.formats = pc.formats & QR;
         BitImage binM;
         binarize(view, pcm.bin, binM);
         runPass(view, binM, pcm, false, 1.0, PointF(0, 0), results, nullptr);

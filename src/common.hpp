@@ -77,10 +77,27 @@ struct GrayView {
     }
 };
 
+// Byte buffer that does not zero-initialise on resize (every user overwrites it).
+struct ByteBuffer {
+    std::unique_ptr<uint8_t[]> p;
+    size_t n = 0, cap = 0;
+    void resize(size_t k) {
+        if (k > cap) {
+            p.reset(new uint8_t[k]);
+            cap = k;
+        }
+        n = k;
+    }
+    uint8_t* data() { return p.get(); }
+    const uint8_t* data() const { return p.get(); }
+    size_t size() const { return n; }
+    bool empty() const { return n == 0; }
+};
+
 // Owned gray image.
 struct GrayImage {
     int width = 0, height = 0;
-    std::vector<uint8_t> pixels;
+    ByteBuffer pixels;
     GrayView view() const { return GrayView{pixels.data(), width, height, width}; }
 };
 

@@ -29,7 +29,8 @@ inline void maxInto(uint8_t* QRSCAN_RESTRICT out, const uint8_t* QRSCAN_RESTRICT
 
 }  // namespace
 
-void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
+void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out, BinarizeStats* stats) {
+    int lowContrast = 0;
     const int W = img.width, H = img.height;
     const int shift = p.blockShift, bs = 1 << shift;
     const int bw = (W + bs - 1) >> shift, bh = (H + bs - 1) >> shift;
@@ -211,6 +212,8 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
                     if (c1 >= std::max(p.minContrast, p.adaptiveMinContrast) && c1 * 20 >= (mx - mn) * 7) {
                         mn = v1min[bx];
                         mx = v1max[bx];
+                    } else if (c1 >= p.minContrast && c1 < 72) {
+                        ++lowContrast;
                     }
                 }
                 if (mx - mn >= p.minContrast && edge[(size_t)by * bw + bx] >= p.minContrast) {
@@ -267,11 +270,19 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
         }
     }
 
+    if (stats) stats->lowContrastBlocks = lowContrast;
     out.resize(W, H);
     std::vector<uint8_t> trow((size_t)bw * bs);
     for (int by = 0; by < bh; ++by) {
-        for (int bx = 0; bx < bw; ++bx)
-            std::memset(trow.data() + (bx << shift), (uint8_t)thr[(size_t)by * bw + bx], bs);
+        if (bs == 8) {
+            for (int bx = 0; bx < bw; ++bx) {
+                uint64_t v = 0x0101010101010101ull * (uint8_t)thr[(size_t)by * bw + bx];
+                std::memcpy(trow.data() + (bx << 3), &v, 8);
+            }
+        } else {
+            for (int bx = 0; bx < bw; ++bx)
+                std::memset(trow.data() + (bx << shift), (uint8_t)thr[(size_t)by * bw + bx], bs);
+        }
         int y0 = by << shift, y1 = std::min(H, y0 + bs);
         for (int y = y0; y < y1; ++y) {
             const uint8_t* src = img.row(y);

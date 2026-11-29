@@ -1,5 +1,4 @@
 // Top-level decoding pipeline and C / C++ API.
-// SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -265,7 +264,7 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
     }
     std::stable_sort(finders.begin(), finders.end(),
                      [](const FinderPattern& a, const FinderPattern& b) { return a.count > b.count; });
-    const size_t maxFinders = pc.effort >= 2 ? 300 : 160;
+    const size_t maxFinders = pc.effort >= 2 ? 1000 : pc.effort == 1 ? 600 : 300;
     if (finders.size() > maxFinders) finders.resize(maxFinders);
     const int n = (int)finders.size();
     QRSCAN_LOG("pass %dx%d inv=%d scale=%.0f: %d finders\n", g.width, g.height, inverted, scale, n);
@@ -284,26 +283,82 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
                 used[i] = 1;
     };
 
+    // Rotation-invariant finder check: the circle of radius 2.2 modules lies inside the
+    // light ring for every orientation, the circle of radius 0.9 inside the dark centre.
+    std::vector<float> ringContrast(n);
+    for (int i = 0; i < n; ++i) {
+        const FinderPattern& f = finders[i];
+        double sumRing = 0, sumCtr = 0;
+        for (int k = 0; k < 16; ++k) {
+            double a = k * (3.14159265358979 / 8);
+            double ca = std::cos(a), sa = std::sin(a);
+            sumRing += g.sample(f.x + 2.2 * f.moduleSize * ca, f.y + 2.2 * f.moduleSize * sa);
+            if (k % 2 == 0) sumCtr += g.sample(f.x + 0.9 * f.moduleSize * ca, f.y + 0.9 * f.moduleSize * sa);
+        }
+        ringContrast[i] = (float)(sumRing / 16 - sumCtr / 8);
+    }
     if (pc.formats & QR) {
-        std::vector<uint8_t> compat((size_t)n * n, 0);
-        for (int i = 0; i < n; ++i)
-            for (int j = i + 1; j < n; ++j)
-                compat[(size_t)i * n + j] = compat[(size_t)j * n + i] =
-                    pairCompatible(finders[i], finders[j]);
-        std::vector<Triple> triples;
-        for (int i = 0; i < n; ++i)
-            for (int j = i + 1; j < n; ++j) {
-                if (!compat[(size_t)i * n + j]) continue;
-                for (int k = j + 1; k < n; ++k) {
-                    if (!compat[(size_t)i * n + k] || !compat[(size_t)j * n + k]) continue;
-                    Triple t;
-                    if (makeTriple(finders, i, j, k, t)) triples.push_back(t);
-                }
+        // candidate triples: each finder with pairs of its nearest compatible neighbours
+        // (O(n K^2) instead of O(n^3), so images with dozens of symbols stay fast)
+        // Dense high-version symbols produce many finder-like textures near the real
+        // finders, so the nearest neighbours alone may miss the true partners: the best
+        // supported candidates (most scan lines; finders is sorted by count) are added.
+        const int K = 10, KS = 8;
+        std::vector<std::vector<int>> near(n);
+        for (int i = 0; i < n; ++i) {
+            std::vector<std::pair<double, int>> cand;
+            for (int j = 0; j < n; ++j)
+                if (j != i && pairCompatible(finders[i], finders[j]))
+                    cand.push_back({dist(PointF(finders[i].x, finders[i].y), PointF(finders[j].x, finders[j].y)), j});
+            std::sort(cand.begin(), cand.end());
+            for (int k = 0; k < (int)cand.size() && k < K; ++k) near[i].push_back(cand[k].second);
+            int added = 0;
+            for (int j = 0; j < n && added < KS; ++j) {
+                if (j == i || !pairCompatible(finders[i], finders[j])) continue;
+                if (std::find(near[i].begin(), near[i].end(), j) == near[i].end()) near[i].push_back(j);
+                ++added;
             }
+        }
+        std::vector<Triple> triples;
+        std::vector<uint64_t> seen;
+        for (int i = 0; i < n; ++i)
+            for (size_t a = 0; a < near[i].size(); ++a)
+                for (size_t b = a + 1; b < near[i].size(); ++b) {
+                    int t3[3] = {i, near[i][a], near[i][b]};
+                    std::sort(t3, t3 + 3);
+                    uint64_t key = ((uint64_t)t3[0] << 40) | ((uint64_t)t3[1] << 20) | (uint64_t)t3[2];
+                    seen.push_back(key);
+                }
+        // all triples among the best supported candidates (finders is sorted by count):
+        // the finders of a large, dense symbol are far apart but well supported
+        const int top = std::min(n, 30);
+        for (int i = 0; i < top; ++i)
+            for (int j = i + 1; j < top; ++j) {
+                if (!pairCompatible(finders[i], finders[j])) continue;
+                for (int k = j + 1; k < top; ++k)
+                    seen.push_back(((uint64_t)i << 40) | ((uint64_t)j << 20) | (uint64_t)k);
+            }
+        std::sort(seen.begin(), seen.end());
+        seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+        for (uint64_t key : seen) {
+            int i = (int)(key >> 40), j = (int)((key >> 20) & 0xFFFFF), k = (int)(key & 0xFFFFF);
+            if (!pairCompatible(finders[i], finders[j]) || !pairCompatible(finders[i], finders[k]) ||
+                !pairCompatible(finders[j], finders[k]))
+                continue;
+            Triple t;
+            if (makeTriple(finders, i, j, k, t)) {
+                int mc = std::min({finders[i].count, finders[j].count, finders[k].count});
+                t.score += 0.3 / std::sqrt((double)std::max(1, mc));
+                for (int q : {i, j, k})
+                    if (ringContrast[q] < 8) t.score += 0.25;
+                triples.push_back(t);
+            }
+        }
         std::sort(triples.begin(), triples.end(),
                   [](const Triple& a, const Triple& b) { return a.score < b.score; });
         int maxAttempts = pc.effort == 0 ? 24 : pc.effort == 1 ? 96 : 400;
         if (pc.fallback) maxAttempts /= 3;
+        maxAttempts = std::max(maxAttempts, 2 * n);  // many symbols: budget grows with candidates
         int attempts = 0;
         // finder outlines are computed once per finder and shared by all triples
         std::vector<int8_t> qstate(n, 0);
@@ -314,6 +369,9 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
         };
         for (const Triple& t : triples) {
             if (used[t.a] || used[t.b] || used[t.c]) continue;
+            // once a symbol has been read, only well-formed, well-supported triples remain
+            // plausible candidates for further symbols
+            if (!results.empty() && t.score > 0.75) break;
             if (++attempts > maxAttempts) break;
             SymbolResult s;
             QRSCAN_LOG(" triple %d %d %d score=%.3f\n", t.a, t.b, t.c, t.score);
@@ -340,7 +398,8 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
         };
         auto strong = [&](int i) { return !used[i] && finders[i].count >= 3 && finders[i].moduleSize >= 1.5; };
         int pairs = 0;
-        const int maxPairs = pc.effort >= 2 ? 40 : pc.effort == 1 ? 12 : 4;
+        int maxPairs = pc.effort >= 2 ? 40 : pc.effort == 1 ? 12 : 4;
+        if (!results.empty()) maxPairs = std::min(maxPairs, 4);  // symbol(s) already read
         for (int i = 0; i < n && pairs < maxPairs; ++i) {
             if (!strong(i)) continue;
             for (int j = i + 1; j < n && pairs < maxPairs; ++j) {
@@ -368,11 +427,14 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
     if (pc.formats & MicroQR) {
         int maxAttempts = pc.effort == 0 ? 16 : pc.effort == 1 ? 64 : 256;
         if (pc.fallback) maxAttempts /= 4;
+        maxAttempts = std::max(maxAttempts, n / 2);
         int attempts = 0;
         for (int i = 0; i < n; ++i) {
             if (used[i]) continue;
             // fall-back passes see more texture: only well-supported candidates
             if (pc.fallback && finders[i].count < 3) continue;
+            // after a QR symbol was read, only candidates that look like real finders
+            if (!results.empty() && (finders[i].count < 4 || ringContrast[i] < 24)) continue;
             if (++attempts > maxAttempts) break;
             SymbolResult s;
             if (reader.readMicroQr(finders[i], s)) {
@@ -407,35 +469,73 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
     if (noise > 7.0) {
         smooth3(view, smoothed);
         view = smoothed.view();
-        pc.bin.minContrast = std::max(pc.bin.minContrast, (int)(noise * 0.375 * 4));
+        // residual noise after the 3x3 binomial filter is ~0.375 sigma; an 8x8 block of it
+        // spans ~5 sigma, which must not count as an edge
+        pc.bin.minContrast = std::max(pc.bin.minContrast, (int)(noise * 0.375 * 5.5));
         pc.bin.adaptiveMinContrast = 2 * pc.bin.minContrast;
         QRSCAN_LOG("noise %.1f: smoothing, minContrast %d\n", noise, pc.bin.minContrast);
     }
-    BitImage bin;
-    BinarizeStats bstats;
-    binarize(view, pc.bin, bin, &bstats);
-    QRSCAN_LOG("low-contrast blocks %d\n", bstats.lowContrastBlocks);
+    // ---- image pyramid: level k is the image reduced by 2^k (box filter)
+    std::vector<GrayImage> pyr;
+    auto levelView = [&](int k) -> GrayView {
+        if (k == 0) return view;
+        while ((int)pyr.size() < k) {
+            GrayView src = pyr.empty() ? view : pyr.back().view();
+            pyr.emplace_back();
+            downscale2(src, pyr.back());
+        }
+        return pyr[k - 1].view();
+    };
+    int numLevels = 1;
+    while (numLevels < 7 && (std::min(width, height) >> numLevels) >= 96) ++numLevels;
+    // Large photos: start at the level of at most ~2.6 megapixels (symbols in such
+    // photos are usually large); finer levels follow only if nothing is found.
+    int start = 0;
+    while (start + 1 < numLevels && (double)width * height / (double)(1u << (2 * start)) > 2.6e6) ++start;
+
     std::vector<FinderPattern> seeds, seedsInv;
-    int nStrong = 0, nStrongInv = 0;
+    int nStrong = 0, nStrongInv = 0, nFound = 0, nFoundInv = 0;
     const bool tiny = pc.effort >= 1;
-    int nFound = 0, nFoundInv = 0;
-    runPass(view, bin, pc, false, 1.0, PointF(0, 0), results, tiny ? &seeds : nullptr, &nStrong,
-            nullptr, &nFound);
-    if (!results.empty()) { QRSCAN_STAT("normal"); return results; }
-    GrayImage inv;  // built lazily by the inverted passes
-    if (opt.tryInvert) {
-        invertBits(bin);  // the local threshold is symmetric, no need to binarise again
-        runPass(view, bin, pc, true, 1.0, PointF(0, 0), results, tiny ? &seedsInv : nullptr,
-                &nStrongInv, &inv, &nFoundInv);
-        if (!results.empty()) { QRSCAN_STAT("inverted"); return results; }
+    BitImage bin0;  // binary image of level 0 (kept for the tiny-symbol pass)
+
+    // One pass at pyramid level k: normal polarity, then (optionally) inverted.
+    auto levelPass = [&](int k, bool withInverted) -> bool {
+        GrayView v = levelView(k);
+        const double scale = (double)(1u << k);
+        PassConfig pck = pc;
+        pck.fallback = k != start;
+        BitImage local;
+        BitImage& b = k == 0 ? bin0 : local;
+        binarize(v, pc.bin, b);
+        const bool withSeeds = tiny && k == 0;
+        runPass(v, b, pck, false, scale, PointF(0, 0), results, withSeeds ? &seeds : nullptr, &nStrong,
+                nullptr, &nFound);
+        if (!results.empty()) {
+            QRSCAN_STAT(k == start ? "normal" : k > start ? "coarse" : "fine");
+            return true;
+        }
+        if (withInverted && opt.tryInvert) {
+            invertBits(b);  // the local threshold is symmetric, no need to binarise again
+            GrayImage inv;  // built lazily, only if the inverted image has finder candidates
+            runPass(v, b, pck, true, scale, PointF(0, 0), results, withSeeds ? &seedsInv : nullptr,
+                    &nStrongInv, &inv, &nFoundInv);
+            invertBits(b);
+            if (!results.empty()) {
+                QRSCAN_STAT("inverted");
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // 1. start level, both polarities
+    if (levelPass(start, true)) return results;
+    if (pc.effort == 0) {
+        // fast: one coarser level when the image is large (cheap, catches close-ups)
+        if (start > 0 && start + 1 < numLevels) levelPass(start + 1, false);
+        return results;
     }
-    if (pc.effort == 0) return results;
-    // The remaining fall-backs are comparatively expensive; in normal mode they only run
-    // when the first passes saw something finder-like (confirmed or weak candidates).
-    const bool evidence = pc.effort >= 2 || nFound + nFoundInv > 0 || !seeds.empty() || !seedsInv.empty();
-    QRSCAN_LOG("evidence %d (finders %d/%d, seeds %zu/%zu)\n", (int)evidence, nFound, nFoundInv,
-               seeds.size(), seedsInv.size());
-    if (!evidence) return results;
+
     // tiny symbols: 2x super-resolution of the regions around small finder candidates
     auto roiPass = [&](const GrayView& src, const std::vector<FinderPattern>& sd, int strong,
                        bool inverted) {
@@ -454,25 +554,39 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
             if (!results.empty() && pc.maxSymbols == 1) return;
         }
     };
-    static const bool needStrong = [] {
-        const char* e = std::getenv("QRSCAN_ROI_STRONG");
-        return e && *e == '1';
-    }();
-    if (!seeds.empty() && (!needStrong || nStrong > 0 || pc.effort >= 2)) {
-        roiPass(view, seeds, nStrong, false);
-        if (!results.empty()) { QRSCAN_STAT("tiny"); return results; }
+    auto tinyPass = [&]() -> bool {
+        if (!seeds.empty()) {
+            roiPass(view, seeds, nStrong, false);
+            if (!results.empty()) {
+                QRSCAN_STAT("tiny");
+                return true;
+            }
+        }
+        if (opt.tryInvert && !seedsInv.empty() && pc.effort >= 2) {
+            GrayImage inv;
+            invertInto(view, inv);
+            roiPass(inv.view(), seedsInv, nStrongInv, true);
+            if (!results.empty()) {
+                QRSCAN_STAT("tiny-inv");
+                return true;
+            }
+        }
+        return false;
+    };
+    if (start == 0 && tinyPass()) return results;
+
+    // 2. coarser levels: large modules, heavy blur and noise
+    for (int k = start + 1; k < numLevels; ++k)
+        if (levelPass(k, pc.effort >= 2)) return results;
+
+    // 3. finer levels of large photos: small symbols
+    for (int k = start - 1; k >= 0; --k) {
+        if (levelPass(k, true)) return results;
+        if (k == 0 && tinyPass()) return results;
     }
-    if (opt.tryInvert && !seedsInv.empty() && pc.effort >= 2) {
-        if (inv.pixels.empty()) invertInto(view, inv);
-        roiPass(inv.view(), seedsInv, nStrongInv, true);
-        if (!results.empty()) { QRSCAN_STAT("tiny-inv"); return results; }
-    }
-    // low contrast against a bright or dark surrounding: local-mean threshold
-    static const bool noMean = [] {
-        const char* e = std::getenv("QRSCAN_NO_MEAN");
-        return e && *e == '1';
-    }();
-    if (!noMean && pc.effort >= 2) {
+
+    if (pc.effort >= 2) {
+        // low contrast against a bright or dark surrounding: local-mean threshold
         PassConfig pcm = pc;
         pcm.bin.meanWeight = 4;
         pcm.fallback = true;
@@ -481,34 +595,22 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
         BitImage binM;
         binarize(view, pcm.bin, binM);
         runPass(view, binM, pcm, false, 1.0, PointF(0, 0), results, nullptr);
-        if (!results.empty()) { QRSCAN_STAT("mean"); return results; }
-    }
-    // large modules / heavy noise: half resolution
-    if (std::min(width, height) >= 160) {
-        GrayImage half;
-        downscale2(view, half);
-        BitImage binH;
-        binarize(half.view(), pc.bin, binH);
-        PassConfig pch = pc;
-        pch.fallback = true;
-        runPass(half.view(), binH, pch, false, 2.0, PointF(0, 0), results, nullptr);
-        if (!results.empty()) { QRSCAN_STAT("half"); return results; }
-        if (opt.tryInvert && pc.effort >= 2) {
-            GrayImage halfInv;
-            invertBits(binH);
-            runPass(half.view(), binH, pch, true, 2.0, PointF(0, 0), results, nullptr, nullptr, &halfInv);
-            if (!results.empty()) { QRSCAN_STAT("half-inv"); return results; }
+        if (!results.empty()) {
+            QRSCAN_STAT("mean");
+            return results;
         }
-    }
-    if (pc.effort >= 2) {
         // alternative binariser: smaller neighbourhood for tiny, dense symbols
         PassConfig pc2 = pc;
         pc2.bin.radius = 1;
         pc2.bin.minContrast = 12;
+        pc2.fallback = true;
         BitImage bin2;
         binarize(view, pc2.bin, bin2);
         runPass(view, bin2, pc2, false, 1.0, PointF(0, 0), results, nullptr);
-        if (!results.empty()) { QRSCAN_STAT("alt"); return results; }
+        if (!results.empty()) {
+            QRSCAN_STAT("alt");
+            return results;
+        }
     }
     return results;
 }

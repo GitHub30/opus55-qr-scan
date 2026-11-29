@@ -1,5 +1,4 @@
 // Decoding of a sampled module grid (QR Code / Micro QR Code).
-// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <cstdint>

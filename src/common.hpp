@@ -1,5 +1,4 @@
 // Internal helpers: geometry, image access, bilinear sampling.
-// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <algorithm>

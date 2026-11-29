@@ -4,8 +4,6 @@
  * C API.  All functions are thread-safe as long as each call uses its own
  * result object.  Images are 8-bit grayscale, row-major, with an arbitrary
  * stride (bytes between rows).
- *
- * SPDX-License-Identifier: Apache-2.0
  */
 #ifndef QRSCAN_H
 #define QRSCAN_H

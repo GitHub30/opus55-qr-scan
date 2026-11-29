@@ -1,5 +1,4 @@
 // Reed-Solomon errors-and-erasures decoder (Berlekamp-Massey + Forney).
-// SPDX-License-Identifier: Apache-2.0
 #include "reedsolomon.hpp"
 
 #include <algorithm>

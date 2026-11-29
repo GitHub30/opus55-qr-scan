@@ -1,5 +1,4 @@
 // Symbol specification tables and layout helpers.
-// SPDX-License-Identifier: Apache-2.0
 #include "tables.hpp"
 
 #include <algorithm>

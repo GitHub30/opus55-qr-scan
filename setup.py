@@ -17,7 +17,6 @@ setup(
     name="qrscan",
     version="0.1.0",
     description="Fast, accurate QR Code / Micro QR Code reader",
-    license="Apache-2.0",
     packages=["qrscan"],
     package_dir={"": "python"},
     ext_modules=[

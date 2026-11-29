@@ -9,7 +9,6 @@
 //   * symbols without alignment patterns (QR version 1, Micro QR) are refined
 //     by maximising the contrast of function and data modules.
 //
-// SPDX-License-Identifier: Apache-2.0
 #include "reader.hpp"
 
 #include <algorithm>
@@ -405,7 +404,7 @@ int timingDimension(const GrayView& g, PointF A, PointF B, PointF C, double dEst
 // (orientation from the 4th harmonic of the radius) and a line is fitted to each.
 // Corners are returned in order of increasing angle.
 bool finderQuad(const GrayView& g, PointF c, double m, PointF quad[4]) {
-    const int N = 32;
+    const int N = 40;
     const double maxR = 6.0 * m, step = std::max(0.25, m / 6);
     const int n = (int)(maxR / step) + 1;
     const int nIn = std::min(n, (int)(4.6 * m / step) + 1);
@@ -439,7 +438,7 @@ bool finderQuad(const GrayView& g, PointF c, double m, PointF quad[4]) {
                 state = 1;
             else if (state == 1 && prof[i] < mid - hy)
                 state = 2;
-            else if (state == 2 && prof[i] > mid + hy) {
+            else if (state == 2 && prof[i] > mid) {  // outer edge: the separator may be blurred
                 trans = i;
                 break;
             }
@@ -451,53 +450,94 @@ bool finderQuad(const GrayView& g, PointF c, double m, PointF quad[4]) {
         double r = (i - 1) * step + (den > 0 ? step * (mid - prof[i - 1]) / den : 0.5 * step);
         pts[np++] = {ang, r, c + dir * r};
     }
-    if (np < N / 2) return false;
+    if (np < N / 2) {
+        QRSCAN_LOG("   quad: only %d/%d rays\n", np, N);
+        return false;
+    }
     double sx = 0, sy = 0;
     for (int k = 0; k < np; ++k) {
         sx += pts[k].r * std::cos(4 * pts[k].ang);
         sy += pts[k].r * std::sin(4 * pts[k].ang);
     }
     const double theta0 = std::atan2(sy, sx) / 4;
-    double cxs[4] = {0}, cys[4] = {0}, sxx[4] = {0}, syy[4] = {0}, sxy[4] = {0};
-    int cnt[4] = {0};
+    // assign edge points to the four sides
+    std::vector<PointF> sidePts[4];
     for (int k = 0; k < np; ++k) {
         double rel = std::fmod(pts[k].ang - theta0 + 4 * kPi, 2 * kPi);
         int side = std::min(3, (int)(rel / (kPi / 2)));
         double within = rel - side * kPi / 2;
-        if (within < 0.22 || within > kPi / 2 - 0.22) continue;
-        const PointF& p = pts[k].p;
-        cxs[side] += p.x;
-        cys[side] += p.y;
-        sxx[side] += p.x * p.x;
-        syy[side] += p.y * p.y;
-        sxy[side] += p.x * p.y;
-        ++cnt[side];
+        if (within < 0.19 || within > kPi / 2 - 0.19) continue;
+        sidePts[side].push_back(pts[k].p);
     }
     PointF lc[4], ld[4];  // line centroid and direction
-    for (int s2 = 0; s2 < 4; ++s2) {
-        if (cnt[s2] < 3) return false;
-        double mx = cxs[s2] / cnt[s2], my = cys[s2] / cnt[s2];
-        double a = sxx[s2] / cnt[s2] - mx * mx, b = sxy[s2] / cnt[s2] - mx * my,
-               cc = syy[s2] / cnt[s2] - my * my;
+    auto fitLine = [](const std::vector<PointF>& v, PointF& c, PointF& d) {
+        double mx = 0, my = 0;
+        for (const PointF& p : v) {
+            mx += p.x;
+            my += p.y;
+        }
+        mx /= v.size();
+        my /= v.size();
+        double a = 0, b = 0, cc = 0;
+        for (const PointF& p : v) {
+            a += (p.x - mx) * (p.x - mx);
+            b += (p.x - mx) * (p.y - my);
+            cc += (p.y - my) * (p.y - my);
+        }
         double ang = 0.5 * std::atan2(2 * b, a - cc);  // principal direction
-        lc[s2] = PointF(mx, my);
-        ld[s2] = PointF(std::cos(ang), std::sin(ang));
+        c = PointF(mx, my);
+        d = PointF(std::cos(ang), std::sin(ang));
+    };
+    for (int s2 = 0; s2 < 4; ++s2) {
+        std::vector<PointF>& v = sidePts[s2];
+        if (v.size() < 3) {
+            QRSCAN_LOG("   quad: side %d has %zu points\n", s2, v.size());
+            return false;
+        }
+        fitLine(v, lc[s2], ld[s2]);
+        // drop the worst outlier while it deviates clearly (blurred separators, adjacent data)
+        while (v.size() > 3) {
+            size_t worst = 0;
+            double wd = 0;
+            for (size_t i = 0; i < v.size(); ++i) {
+                double r = std::fabs(cross(ld[s2], v[i] - lc[s2]));
+                if (r > wd) {
+                    wd = r;
+                    worst = i;
+                }
+            }
+            if (wd < std::max(0.7, 0.3 * m)) break;
+            v.erase(v.begin() + worst);
+            fitLine(v, lc[s2], ld[s2]);
+        }
     }
     for (int k = 0; k < 4; ++k) {
         // corner k lies between side k-1 and side k
         const PointF &p1 = lc[(k + 3) % 4], &d1 = ld[(k + 3) % 4], &p2 = lc[k], &d2 = ld[k];
         double den = cross(d1, d2);
-        if (std::fabs(den) < 0.3) return false;  // nearly parallel sides
+        if (std::fabs(den) < 0.3) {
+            QRSCAN_LOG("   quad: parallel sides\n");
+            return false;  // nearly parallel sides
+        }
         double t = cross(p2 - p1, d2) / den;
         quad[k] = p1 + d1 * t;
     }
     // validation: side lengths and centre
     PointF qc = (quad[0] + quad[1] + quad[2] + quad[3]) * 0.25;
-    if (dist(qc, c) > 1.5 * m) return false;
+    if (dist(qc, c) > 1.5 * m) {
+        QRSCAN_LOG("   quad: centre off by %.2f\n", dist(qc, c));
+        return false;
+    }
     for (int k = 0; k < 4; ++k) {
         double l = dist(quad[k], quad[(k + 1) % 4]);
-        if (l < 3.5 * m || l > 14 * m) return false;
-        if (cross(quad[(k + 1) % 4] - quad[k], quad[(k + 2) % 4] - quad[(k + 1) % 4]) <= 0) return false;
+        if (l < 3.5 * m || l > 14 * m) {
+            QRSCAN_LOG("   quad: side length %.1f (m %.2f)\n", l, m);
+            return false;
+        }
+        if (cross(quad[(k + 1) % 4] - quad[k], quad[(k + 2) % 4] - quad[(k + 1) % 4]) <= 0) {
+            QRSCAN_LOG("   quad: not convex\n");
+            return false;
+        }
     }
     return true;
 }
@@ -505,13 +545,14 @@ bool finderQuad(const GrayView& g, PointF c, double m, PointF quad[4]) {
 // Fisher separation of the finder / separator / timing modules under H (cheap gate
 // before alignment-pattern search; alignment patterns are excluded because H may
 // still be affine).
-double quickFisher(const GrayView& g, const Homography& H, int version) {
+double quickFisher(const GrayView& g, const Homography& H, int version, bool findersOnly = false) {
     const int d = qrDimension(version);
     double sd = 0, sd2 = 0, sl = 0, sl2 = 0;
     int nd = 0, nl = 0;
     for (const RefModule& r : referenceList(SymbolType::QR, version)) {
         const int x = r.x, y = r.y;
-        bool core = x == 6 || y == 6 || (x < 8 && y < 8) || (x >= d - 8 && y < 8) || (x < 8 && y >= d - 8);
+        bool finder = (x < 8 && y < 8) || (x >= d - 8 && y < 8) || (x < 8 && y >= d - 8);
+        bool core = finder || (!findersOnly && (x == 6 || y == 6));
         if (!core) continue;
         PointF p = H.map(x + 0.5, y + 0.5);
         double v = g.sample(p.x, p.y);
@@ -891,8 +932,16 @@ bool SymbolReader::readQr(const FinderPattern& fa, const FinderPattern& fb,
         };
         bool usable = quadA || quadB || quadC ? (quadA && quadB && quadC) : true;
         if (std::fabs(det) > 1e-9 && usable && get(quadA, fa, qa) && get(quadB, fb, qb) &&
-            get(quadC, fc, qc))
+            get(quadC, fc, qc)) {
             tg.quads = assign(qa, tg.corner[0]) && assign(qb, tg.corner[1]) && assign(qc, tg.corner[2]);
+            QRSCAN_LOG("  outlines found, assignment %s\n", tg.quads ? "ok" : "failed");
+        } else {
+            QRSCAN_LOG("  outlines missing (cached %d %d %d) A(%.2f,%.2f,%.3f)=%d B(%.2f,%.2f,%.3f)=%d C(%.2f,%.2f,%.3f)=%d\n",
+                       quadA != nullptr, quadB != nullptr, quadC != nullptr, fa.x, fa.y, fa.moduleSize,
+                       (int)finderQuad(gray_, PointF(fa.x, fa.y), fa.moduleSize, qa), fb.x, fb.y, fb.moduleSize,
+                       (int)finderQuad(gray_, PointF(fb.x, fb.y), fb.moduleSize, qb), fc.x, fc.y, fc.moduleSize,
+                       (int)finderQuad(gray_, PointF(fc.x, fc.y), fc.moduleSize, qc));
+        }
     }
     PointF uAB = normalized(B - A), uAC = normalized(C - A);
     double mAB, mAC;
@@ -934,7 +983,7 @@ bool SymbolReader::readQr(const FinderPattern& fa, const FinderPattern& fb,
             std::find(dims.begin(), dims.end(), d) == dims.end())
             dims.push_back(d);
     };
-    int dR = (int)std::lround((dEst - 17) / 4.0) * 4 + 17;
+    int dR = std::clamp((int)std::lround((dEst - 17) / 4.0), 1, 40) * 4 + 17;
     int dT = 0;
     if (tg.quads) {
         // count timing modules along module rows / columns mapped by the outline homography
@@ -983,7 +1032,8 @@ bool SymbolReader::readQr(const FinderPattern& fa, const FinderPattern& fb,
         PointF dst[3] = {A, B, C};
         Homography H0;
         if (!Homography::affine(src, dst, H0)) return false;
-        double qf0 = quickFisher(gray_, H0, (d0 - 17) / 4);
+        // finder regions only: the affine model is unreliable far from the centres
+        double qf0 = quickFisher(gray_, H0, (d0 - 17) / 4, true);
         QRSCAN_LOG("   unrefined quick fisher %.2f\n", qf0);
         if (qf0 < 0.3) return false;
         const auto& ft = finderTemplate();

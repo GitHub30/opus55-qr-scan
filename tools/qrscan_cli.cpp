@@ -1,6 +1,5 @@
 // qrscan command line tool: decode PGM / PPM images.
 //   qrscan [--fast|--thorough] [--repeat N] image.pgm ...
-// SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
 #include <cctype>
 #include <chrono>

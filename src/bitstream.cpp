@@ -1,5 +1,4 @@
 // QR / Micro QR data bit stream parsing and character set conversion.
-// SPDX-License-Identifier: Apache-2.0
 #include "bitstream.hpp"
 
 #include "tables.hpp"

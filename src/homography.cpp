@@ -1,5 +1,4 @@
 // Projective transform estimation.
-// SPDX-License-Identifier: Apache-2.0
 #include "common.hpp"
 
 namespace qrscan {

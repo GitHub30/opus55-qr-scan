@@ -1,5 +1,4 @@
 // Symbol specification tables and layout helpers for QR Code and Micro QR Code.
-// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <cstdint>

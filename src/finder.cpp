@@ -1,5 +1,4 @@
 // Finder pattern detection.
-// SPDX-License-Identifier: Apache-2.0
 #include "finder.hpp"
 
 #if defined(__SSE2__) || defined(_M_X64)
@@ -33,22 +32,21 @@ inline int nextChange(const uint8_t* r, int from, int W, uint8_t cur) {
     return x;
 }
 
-// 1:1:3:1:1 ratio test with a small absolute slack for very small modules.
+// 1:1:3:1:1 ratio test.  Blur combined with a threshold that is not exactly at the
+// mid level shifts every edge by the same amount: dark runs shrink and light runs
+// grow (or vice versa).  Sums of adjacent runs (edge-to-edge distances) are invariant
+// to that bias, so they carry the test; single runs only get a loose sanity check.
 inline bool finderRatio(const int s[5], double& moduleSize) {
-    int total = s[0] + s[1] + s[2] + s[3] + s[4];
+    const int total = s[0] + s[1] + s[2] + s[3] + s[4];
     if (total < 7) return false;
-    double m = total / 7.0;
-    // +0.5 px: a module edge at a half-pixel phase moves by one pixel after thresholding
-    double tol = 0.5 * m + 0.5;
-    if (std::fabs(s[0] - m) > tol || std::fabs(s[1] - m) > tol || std::fabs(s[3] - m) > tol ||
-        std::fabs(s[4] - m) > tol)
-        return false;
-    if (std::fabs(s[2] - 3 * m) > 1.5 * m + 0.6) return false;
-    // edge-to-edge distances are insensitive to threshold bias
-    double e1 = s[0] + s[1], e2 = s[1] + s[2], e3 = s[2] + s[3], e4 = s[3] + s[4];
-    double t2 = 0.75 * m + 0.6;
-    if (std::fabs(e1 - 2 * m) > t2 || std::fabs(e4 - 2 * m) > t2) return false;
+    const double e1 = s[0] + s[1], e2 = s[1] + s[2], e3 = s[2] + s[3], e4 = s[3] + s[4];
+    const double m = (e1 + e2 + e3 + e4) / 12.0;
+    if (std::fabs(e1 - 2 * m) > 0.75 * m + 0.6 || std::fabs(e4 - 2 * m) > 0.75 * m + 0.6) return false;
     if (std::fabs(e2 - 4 * m) > 1.25 * m + 0.6 || std::fabs(e3 - 4 * m) > 1.25 * m + 0.6) return false;
+    const double lo = 0.3 * m - 0.6, hi = 2.0 * m + 0.8;
+    if (s[0] < lo || s[1] < lo || s[3] < lo || s[4] < lo) return false;
+    if (s[0] > hi || s[1] > hi || s[3] > hi || s[4] > hi) return false;
+    if (s[2] < 1.7 * m - 0.6 || s[2] > 4.5 * m + 0.8) return false;
     moduleSize = m;
     return true;
 }

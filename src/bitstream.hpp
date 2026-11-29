@@ -1,5 +1,4 @@
 // QR / Micro QR data bit stream parsing and text conversion.
-// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <cstdint>

@@ -1,5 +1,4 @@
 // Finder pattern detection (1:1:3:1:1 scan-line search with cross checks).
-// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <vector>

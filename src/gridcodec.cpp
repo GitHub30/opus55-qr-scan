@@ -11,7 +11,6 @@
 // information and give per-codeword reliabilities that are used for
 // Reed-Solomon erasure decoding.
 //
-// SPDX-License-Identifier: Apache-2.0
 #include "gridcodec.hpp"
 
 #include <algorithm>

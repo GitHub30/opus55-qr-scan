@@ -1,5 +1,4 @@
 // Local adaptive binarisation.
-// SPDX-License-Identifier: Apache-2.0
 #include "binarizer.hpp"
 
 #include <cstdlib>

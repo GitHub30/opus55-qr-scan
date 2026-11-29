@@ -1,5 +1,4 @@
 // Reed-Solomon decoder over GF(256) (primitive polynomial 0x11D) with erasure support.
-// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <cstdint>

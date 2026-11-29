@@ -1,5 +1,4 @@
 // qrscan - fast, accurate QR Code / Micro QR Code reader (C++ API)
-// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 #include <array>

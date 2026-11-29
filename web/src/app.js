@@ -81,6 +81,7 @@ function toast(text, action) {
   if (els.toast.parentNode !== host) host.append(els.toast);
   els.toast.replaceChildren(el('span', { text }));
   if (action) els.toast.append(el('button', { class: 'btn small', type: 'button', text: action.label, onclick: action.run }));
+  els.toast.classList.toggle('has-action', Boolean(action));
   els.toast.classList.add('show');
   clearTimeout(toastTimer);
   if (!action) toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2600);

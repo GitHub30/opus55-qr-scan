@@ -634,6 +634,8 @@ main {
 
 /* ------------------------------------------------------------------ cards */
 .card {
+  content-visibility: auto; /* below the fold: laid out when scrolled near */
+  contain-intrinsic-size: auto 480px;
   margin-top: 22px;
   padding: 22px;
   border: 1px solid var(--line);
@@ -921,7 +923,7 @@ details p {
   gap: 12px;
 }
 
-.toast.show:has(button) {
+.toast.show.has-action {
   pointer-events: auto;
 }
 

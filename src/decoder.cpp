@@ -132,8 +132,11 @@ std::vector<Roi> tinyRois(const std::vector<FinderPattern>& seeds, int nStrong, 
         const FinderPattern& f = seeds[i];
         const bool strong = i >= n - nStrong;
         bool ok = strong;
+        if (!ok && f.count < 2) continue;  // single scan-line hits are mostly texture
         for (int j = 0; j < n && !ok; ++j) {
-            if (j == i) continue;
+            if (j == i || (j < n - nStrong && seeds[j].count < 2)) continue;
+            double ratio = f.moduleSize / seeds[j].moduleSize;
+            if (ratio > 1.5 || ratio < 1 / 1.5) continue;
             double m = 0.5 * (f.moduleSize + seeds[j].moduleSize);
             double d = dist(PointF(f.x, f.y), PointF(seeds[j].x, seeds[j].y)) / m;
             ok = d >= 8 && d <= 60;
@@ -222,7 +225,8 @@ constexpr double kTinyModule = 2.5;
 // sampling is only built when the (inverted) binary image yields finder candidates.
 void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, bool inverted,
              double scale, PointF offset, std::vector<Result>& results,
-             std::vector<FinderPattern>* seeds, int* nStrong = nullptr, GrayImage* invStore = nullptr) {
+             std::vector<FinderPattern>* seeds, int* nStrong = nullptr, GrayImage* invStore = nullptr,
+             int* nFinders = nullptr) {
     FinderParams fp;
     fp.rowStep = pc.rowStep;
     fp.weakMaxModule = seeds ? kTinyModule : 0;
@@ -243,6 +247,7 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
     finders.erase(std::remove_if(finders.begin(), finders.end(),
                                  [](const FinderPattern& f) { return f.count < 2 && f.moduleSize >= 1.6; }),
                   finders.end());
+    if (nFinders) *nFinders = (int)finders.size();
     if (finders.empty()) return;
     GrayView g = src;
     if (invStore) {
@@ -316,6 +321,41 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
             }
         }
     }
+    if ((pc.formats & QR) && pc.effort >= 1 && !pc.fallback) {
+        // damaged symbols: pairs of well-supported finders whose third finder is missing
+        std::vector<int8_t> qstate(n, 0);
+        std::vector<std::array<PointF, 4>> quads(n);
+        auto outline = [&](int i) -> const PointF* {
+            if (!qstate[i]) qstate[i] = reader.finderOutline(finders[i], quads[i].data()) ? 1 : -1;
+            return qstate[i] > 0 ? quads[i].data() : nullptr;
+        };
+        auto strong = [&](int i) { return !used[i] && finders[i].count >= 3 && finders[i].moduleSize >= 1.5; };
+        int pairs = 0;
+        const int maxPairs = pc.effort >= 2 ? 40 : 12;
+        for (int i = 0; i < n && pairs < maxPairs; ++i) {
+            if (!strong(i)) continue;
+            for (int j = i + 1; j < n && pairs < maxPairs; ++j) {
+                if (!strong(j) || used[i]) continue;
+                double r = finders[i].moduleSize / finders[j].moduleSize;
+                if (r > 1.5 || r < 1 / 1.5) continue;
+                double m = 0.5 * (finders[i].moduleSize + finders[j].moduleSize);
+                double dd = dist(PointF(finders[i].x, finders[i].y), PointF(finders[j].x, finders[j].y)) / m;
+                if (dd < 12 || dd > 250) continue;
+                const PointF *qa = outline(i), *qb = outline(j);
+                if (!qa || !qb) continue;  // outlines make the extrapolation reliable
+                ++pairs;
+                SymbolResult s;
+                QRSCAN_LOG(" pair %d %d\n", i, j);
+                if (reader.readQrTwoFinders(finders[i], finders[j], s, qa, qb)) {
+                    used[i] = used[j] = 1;
+                    markInside(s);
+                    Result r2 = toResult(s, inverted, scale, offset);
+                    if (!duplicate(results, r2)) results.push_back(std::move(r2));
+                    if (limitReached()) return;
+                }
+            }
+        }
+    }
     if (pc.formats & MicroQR) {
         int maxAttempts = pc.effort == 0 ? 16 : pc.effort == 1 ? 64 : 256;
         if (pc.fallback) maxAttempts /= 4;
@@ -364,16 +404,24 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
     std::vector<FinderPattern> seeds, seedsInv;
     int nStrong = 0, nStrongInv = 0;
     const bool tiny = pc.effort >= 1;
-    runPass(view, bin, pc, false, 1.0, PointF(0, 0), results, tiny ? &seeds : nullptr, &nStrong);
+    int nFound = 0, nFoundInv = 0;
+    runPass(view, bin, pc, false, 1.0, PointF(0, 0), results, tiny ? &seeds : nullptr, &nStrong,
+            nullptr, &nFound);
     if (!results.empty()) { QRSCAN_STAT("normal"); return results; }
     GrayImage inv;  // built lazily by the inverted passes
     if (opt.tryInvert) {
         invertBits(bin);  // the local threshold is symmetric, no need to binarise again
         runPass(view, bin, pc, true, 1.0, PointF(0, 0), results, tiny ? &seedsInv : nullptr,
-                &nStrongInv, &inv);
+                &nStrongInv, &inv, &nFoundInv);
         if (!results.empty()) { QRSCAN_STAT("inverted"); return results; }
     }
     if (pc.effort == 0) return results;
+    // The remaining fall-backs are comparatively expensive; in normal mode they only run
+    // when the first passes saw something finder-like (confirmed or weak candidates).
+    const bool evidence = pc.effort >= 2 || nFound + nFoundInv > 0 || !seeds.empty() || !seedsInv.empty();
+    QRSCAN_LOG("evidence %d (finders %d/%d, seeds %zu/%zu)\n", (int)evidence, nFound, nFoundInv,
+               seeds.size(), seedsInv.size());
+    if (!evidence) return results;
     // tiny symbols: 2x super-resolution of the regions around small finder candidates
     auto roiPass = [&](const GrayView& src, const std::vector<FinderPattern>& sd, int strong,
                        bool inverted) {

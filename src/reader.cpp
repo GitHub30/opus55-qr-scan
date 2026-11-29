@@ -788,6 +788,50 @@ bool SymbolReader::readQrWithDimension(const TripleGeometry& tg, int d, double m
     return decodeSampled(H, SymbolType::QR, version, ms, out, versionHint, refine);
 }
 
+bool SymbolReader::readQrTwoFinders(const FinderPattern& p, const FinderPattern& q,
+                                    SymbolResult& out, const PointF* quadP, const PointF* quadQ) {
+    const PointF P(p.x, p.y), Q(q.x, q.y);
+    const PointF dv = Q - P;
+    const double L = norm(dv);
+    if (L <= 0) return false;
+    const PointF nrm(-dv.y, dv.x);  // |nrm| = L
+    const PointF M = (P + Q) * 0.5;
+    // candidate positions of the missing finder
+    const PointF cand[6] = {P + nrm, P - nrm, Q + nrm, Q - nrm, M + nrm * 0.5, M - nrm * 0.5};
+    const double m = 0.5 * (p.moduleSize + q.moduleSize);
+    for (const PointF& X : cand) {
+        if (X.x < 2 * m || X.y < 2 * m || X.x > gray_.width - 2 * m || X.y > gray_.height - 2 * m)
+            continue;
+        // label the three points: A = right-angle corner (opposite the longest side)
+        PointF pts[3] = {P, Q, X};
+        const FinderPattern* fp[3] = {&p, &q, nullptr};
+        const PointF* qp[3] = {quadP, quadQ, nullptr};
+        double d01 = dist(pts[0], pts[1]), d02 = dist(pts[0], pts[2]), d12 = dist(pts[1], pts[2]);
+        int ia = (d12 >= d01 && d12 >= d02) ? 0 : (d02 >= d01 && d02 >= d12) ? 1 : 2;
+        int ib = (ia + 1) % 3, ic = (ia + 2) % 3;
+        if (cross(pts[ib] - pts[ia], pts[ic] - pts[ia]) < 0) std::swap(ib, ic);
+        FinderPattern virt;
+        virt.x = X.x;
+        virt.y = X.y;
+        virt.moduleSize = m;
+        virt.count = 0;
+        // the virtual finder's outline: a real outline translated to X
+        PointF vq[4];
+        const PointF* src = quadP ? quadP : quadQ;
+        const PointF* srcCtr = quadP ? &P : &Q;
+        if (src)
+            for (int k = 0; k < 4; ++k) vq[k] = src[k] + (X - *srcCtr);
+        const FinderPattern* f3[3] = {fp[0], fp[1], &virt};
+        const PointF* q3[3] = {qp[0], qp[1], src ? vq : nullptr};
+        bool allQuads = q3[0] && q3[1] && q3[2];
+        QRSCAN_LOG(" two-finder hypothesis third at (%.1f, %.1f)\n", X.x, X.y);
+        if (readQr(*f3[ia], *f3[ib], *f3[ic], out, allQuads ? q3[ia] : nullptr,
+                   allQuads ? q3[ib] : nullptr, allQuads ? q3[ic] : nullptr))
+            return true;
+    }
+    return false;
+}
+
 bool SymbolReader::finderOutline(const FinderPattern& f, PointF quad[4]) const {
     return finderQuad(gray_, PointF(f.x, f.y), f.moduleSize, quad);
 }

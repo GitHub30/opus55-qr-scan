@@ -237,6 +237,13 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
         }
         for (auto& t : thr)
             if (t < 0) t = 0;
+        // A flat block must not be split by the inherited threshold (noise would become
+        // random dark/light patterns): classify it as a whole by its own mid level.
+        for (size_t i = 0; i < thr.size(); ++i) {
+            if (src[i]) continue;
+            int own = (bmin[i] + bmax[i] + 1) >> 1;
+            thr[i] = own >= thr[i] ? 0 : 255;
+        }
     }
 
     out.resize(W, H);

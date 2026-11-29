@@ -39,6 +39,10 @@ public:
     bool readQr(const FinderPattern& a, const FinderPattern& b, const FinderPattern& c,
                 SymbolResult& out, const PointF* quadA = nullptr, const PointF* quadB = nullptr,
                 const PointF* quadC = nullptr);
+    // Damaged symbols: only two finder patterns visible.  Tries the positions the
+    // third one can take (pair forms a side or the diagonal).  Outlines optional.
+    bool readQrTwoFinders(const FinderPattern& p, const FinderPattern& q, SymbolResult& out,
+                          const PointF* quadP = nullptr, const PointF* quadQ = nullptr);
     // Outline of a finder pattern (4 corners, increasing angle); false if not found.
     bool finderOutline(const FinderPattern& f, PointF quad[4]) const;
     bool readMicroQr(const FinderPattern& f, SymbolResult& out);

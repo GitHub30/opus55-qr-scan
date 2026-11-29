@@ -64,19 +64,51 @@
     "dropHere": "Thả hình ảnh vào đây",
     "offlineReady": "Đã sẵn sàng dùng ngoại tuyến",
     "updateReady": "Đã có phiên bản mới. Tải lại trang để cập nhật.",
-    "codeCount": "{n} mã"
+    "codeCount": "{n} mã",
+    "reload": "Cập nhật",
+    "copyFailed": "Không sao chép được",
+    "reading": "Đang đọc hình ảnh…",
+    "imageError": "Không đọc được hình ảnh.",
+    "wifiNone": "Không có (mạng mở)",
+    "wifiHidden": "Mạng ẩn",
+    "call": "Gọi điện",
+    "sendSms": "Soạn SMS",
+    "sendMail": "Soạn email",
+    "openMap": "Mở trên bản đồ",
+    "cameraEnded": "Camera đã dừng.",
+    "framed": "Hãy mở ứng dụng này trong một thẻ riêng",
+    "dangerousTel": "Số này chứa mã đặc biệt (* hoặc #) nên không hiển thị nút gọi.",
+    "notSaved": "Nội dung này chứa thông tin bí mật nên không được lưu vào lịch sử."
   },
   "content": {
     "h1": "Máy quét QR",
     "lead": "Ứng dụng miễn phí đọc mã QR và Micro QR từ camera hoặc hình ảnh ngay trong trình duyệt. Bộ máy quét riêng, được thiết kế cho mã nhỏ, mờ và hư hỏng, chạy trên thiết bị bằng WebAssembly nên hình ảnh không bao giờ được gửi lên máy chủ.",
     "featuresTitle": "Tính năng",
     "features": [
-      { "t": "Đọc được mã rất nhỏ", "d": "Giải mã các mã nhỏ tới khoảng 1,25 điểm ảnh mỗi mô-đun, cùng mã Micro QR." },
-      { "t": "Chịu được mờ, hư hỏng và nghiêng", "d": "Khôi phục mã bị mất một hoa văn định vị, bị mờ nặng, in trên mặt cong hoặc chụp ở góc nghiêng." },
-      { "t": "Bảo vệ quyền riêng tư", "d": "Mọi phân tích diễn ra trên thiết bị. Video, hình ảnh và kết quả không bao giờ được gửi đi." },
-      { "t": "Không cần cài đặt, dùng ngoại tuyến", "d": "Chỉ cần mở trong trình duyệt. Thêm vào màn hình chính để chạy toàn màn hình như ứng dụng, kể cả khi ngoại tuyến." },
-      { "t": "Nhiều mã và tệp hình ảnh", "d": "Đọc nhiều mã trong cùng một khung hình, và mã trong ảnh chụp hoặc ảnh màn hình." },
-      { "t": "Năm ngôn ngữ", "d": "Tiếng Nhật, tiếng Anh, tiếng Trung, tiếng Hàn và tiếng Việt." }
+      {
+        "t": "Đọc được mã rất nhỏ",
+        "d": "Giải mã các mã nhỏ tới khoảng 1,25 điểm ảnh mỗi mô-đun, cùng mã Micro QR."
+      },
+      {
+        "t": "Chịu được mờ, hư hỏng và nghiêng",
+        "d": "Khôi phục mã bị mất một hoa văn định vị, bị mờ nặng, in trên mặt cong hoặc chụp ở góc nghiêng."
+      },
+      {
+        "t": "Bảo vệ quyền riêng tư",
+        "d": "Mọi phân tích diễn ra trên thiết bị. Video, hình ảnh và kết quả không bao giờ được gửi đi."
+      },
+      {
+        "t": "Không cần cài đặt, dùng ngoại tuyến",
+        "d": "Chỉ cần mở trong trình duyệt. Thêm vào màn hình chính để chạy toàn màn hình như ứng dụng, kể cả khi ngoại tuyến."
+      },
+      {
+        "t": "Nhiều mã và tệp hình ảnh",
+        "d": "Đọc nhiều mã trong cùng một khung hình, và mã trong ảnh chụp hoặc ảnh màn hình."
+      },
+      {
+        "t": "Năm ngôn ngữ",
+        "d": "Tiếng Nhật, tiếng Anh, tiếng Trung, tiếng Hàn và tiếng Việt."
+      }
     ],
     "howTitle": "Cách sử dụng",
     "steps": [
@@ -86,12 +118,30 @@
     ],
     "faqTitle": "Câu hỏi thường gặp",
     "faq": [
-      { "q": "Ứng dụng có miễn phí không?", "a": "Có. Không cần đăng ký, không có quảng cáo và mọi tính năng đều miễn phí. Mã nguồn được công khai." },
-      { "q": "Hình ảnh hoặc kết quả có bị tải lên không?", "a": "Không. Video từ camera, hình ảnh và kết quả đều được xử lý trên thiết bị và không gửi đi đâu. Lịch sử chỉ được lưu trong trình duyệt này." },
-      { "q": "Có thể đọc những loại mã nào?", "a": "Mã QR (phiên bản 1–40) và mã Micro QR (M1–M4). Ứng dụng nhận biết URL, văn bản, cài đặt Wi-Fi, danh bạ, email, số điện thoại và nhiều loại khác." },
-      { "q": "Phải làm gì nếu không quét được?", "a": "Giữ mã to và ở giữa khung hình, giữ camera ổn định. Bật đèn khi trời tối và dùng thu phóng cho mã nhỏ. Bạn cũng có thể chụp ảnh rồi dùng “Quét từ hình ảnh”." },
-      { "q": "Có thể cài đặt lên điện thoại không?", "a": "Có. Chọn “Thêm vào màn hình chính” trong menu trình duyệt để mở ứng dụng toàn màn hình, dùng được cả khi ngoại tuyến." },
-      { "q": "Hỗ trợ những trình duyệt nào?", "a": "Các phiên bản mới của Chrome, Edge, Safari, Firefox hoặc bất kỳ trình duyệt nào hỗ trợ WebAssembly và camera. Camera yêu cầu kết nối HTTPS." }
+      {
+        "q": "Ứng dụng có miễn phí không?",
+        "a": "Có. Không cần đăng ký, không có quảng cáo và mọi tính năng đều miễn phí. Mã nguồn được công khai."
+      },
+      {
+        "q": "Hình ảnh hoặc kết quả có bị tải lên không?",
+        "a": "Không. Video từ camera, hình ảnh và kết quả đều được xử lý trên thiết bị và không gửi đi đâu. Lịch sử chỉ được lưu trong trình duyệt này."
+      },
+      {
+        "q": "Có thể đọc những loại mã nào?",
+        "a": "Mã QR (phiên bản 1–40) và mã Micro QR (M1–M4). Ứng dụng nhận biết URL, văn bản, cài đặt Wi-Fi, danh bạ, email, số điện thoại và nhiều loại khác."
+      },
+      {
+        "q": "Phải làm gì nếu không quét được?",
+        "a": "Giữ mã to và ở giữa khung hình, giữ camera ổn định. Bật đèn khi trời tối và dùng thu phóng cho mã nhỏ. Bạn cũng có thể chụp ảnh rồi dùng “Quét từ hình ảnh”."
+      },
+      {
+        "q": "Có thể cài đặt lên điện thoại không?",
+        "a": "Có. Chọn “Thêm vào màn hình chính” trong menu trình duyệt để mở ứng dụng toàn màn hình, dùng được cả khi ngoại tuyến."
+      },
+      {
+        "q": "Hỗ trợ những trình duyệt nào?",
+        "a": "Các phiên bản mới của Chrome, Edge, Safari, Firefox hoặc bất kỳ trình duyệt nào hỗ trợ WebAssembly và camera. Camera yêu cầu kết nối HTTPS."
+      }
     ],
     "footer": "Hình ảnh và kết quả không bao giờ rời khỏi thiết bị này.",
     "source": "Mã nguồn (GitHub)",

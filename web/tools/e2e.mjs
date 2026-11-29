@@ -54,10 +54,59 @@ if (process.env.JS_PNG) {
 const shot = await page.screenshot({ path: '/tmp/claude-0/e2e-after.png' });
 check(shot.length > 0, 'screenshot');
 
-// language switch
-await page.selectOption('#lang', { label: '日本語' });
+// language switch (disclosure menu of links)
+await page.click('.lang-menu summary');
+await page.click('.lang-menu a[hreflang="ja"]');
 await page.waitForURL((u) => !u.pathname.includes('/en/'));
 check((await page.getAttribute('html', 'lang')) === 'ja', 'language dropdown navigates');
+
+// adversarial-review regressions -------------------------------------------------
+// wifi password is not stored in history
+const stored = await page.evaluate(() => localStorage.getItem('qrscan:history'));
+check(stored && !stored.includes('pa:ss') && !stored.includes('pa\\\\:ss'), 'wifi password not stored');
+if (process.env.USSD_PNG) {
+  await page.setInputFiles('#file', process.env.USSD_PNG);
+  await page.waitForSelector('#result[open]', { timeout: 20000 });
+  check((await page.locator('#result a').count()) === 0, 'USSD tel: gets no call link');
+  await page.click('#result .actions .btn'); // copy -> toast inside the dialog
+  check(await page.waitForSelector('#result #toast.show', { timeout: 3000 }).then(() => true, () => false), 'toast shown inside the open dialog');
+  await page.click('#result .sheet-foot [data-close]');
+}
+if (process.env.BIDI_PNG) {
+  await page.setInputFiles('#file', process.env.BIDI_PNG);
+  await page.waitForSelector('#result[open]', { timeout: 20000 });
+  const shown = await page.textContent('#result .payload');
+  check(shown.includes('⟦U+202E⟧') && (await page.textContent('#result .host strong')) === 'xn--pple-43d.com', 'bidi control and punycode host shown');
+  await page.click('#result .sheet-foot [data-close]');
+}
+
+// poisoned history does not break start-up; overlapping starts leave a working camera
+{
+  const c2 = await browser.newContext({ permissions: ['camera'] });
+  await c2.addInitScript(() => {
+    localStorage.setItem('qrscan:history', JSON.stringify([null, { text: 'x', t: 'bad' }, { t: 1e20 }, { text: 'ok item', t: 1 }]));
+    localStorage.setItem('qrscan:granted', 'true');
+  });
+  const p2 = await c2.newPage();
+  const errs2 = [];
+  p2.on('pageerror', (e) => errs2.push(String(e)));
+  await p2.goto(base + 'en/');
+  check((await p2.locator('#history-list li').count()) === 1, 'invalid history entries dropped');
+  await p2.click('#start', { force: true }).catch(() => {}); // races the auto-start
+  await p2.waitForSelector('#result[open]', { timeout: 20000 });
+  check(await p2.evaluate(() => document.body.classList.contains('live')), 'camera live after racing starts');
+  // open a history item while the camera runs: the dialog must keep showing it
+  await p2.click('#result .sheet-foot [data-close]');
+  await p2.click('#history-list li:last-child button');
+  await p2.waitForTimeout(2500);
+  check((await p2.textContent('#result .payload')) === 'ok item', 'history item not replaced by a live scan');
+  await p2.click('#result .sheet-foot [data-close]');
+  await p2.click('#stop');
+  const live = await p2.evaluate(() => [...document.querySelectorAll('video')].some((v) => v.srcObject));
+  check(!live, 'stop releases the camera');
+  check(errs2.length === 0, `no page errors with poisoned storage ${errs2.join(' | ')}`);
+  await c2.close();
+}
 
 // service worker
 const sw = await page.evaluate(async () => {

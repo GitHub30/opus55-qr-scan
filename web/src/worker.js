@@ -12,6 +12,7 @@
 
 const MAX_IMAGE_SIDE = 4096; // larger photos are scaled down (the decoder uses a pyramid anyway)
 let engine = null;
+let wasmUrl = '';
 let canvas = null;
 let ctx = null;
 
@@ -37,10 +38,13 @@ self.onmessage = async (e) => {
   const m = e.data || {};
   try {
     if (m.type === 'init') {
-      if (!engine) engine = await loadQrScan(fetch(m.wasmUrl));
+      wasmUrl = m.wasmUrl;
+      if (!engine) engine = await loadQrScan(fetch(wasmUrl));
       self.postMessage({ type: 'ready', offscreen: typeof OffscreenCanvas !== 'undefined' });
       return;
     }
+    // after a trap (e.g. out of memory) the module state is unreliable: start afresh
+    if (!engine && wasmUrl) engine = await loadQrScan(fetch(wasmUrl));
     if (!engine) throw new Error('engine not ready');
     if (m.type === 'frame') {
       let rgba;
@@ -59,7 +63,13 @@ self.onmessage = async (e) => {
       self.postMessage({ type: 'result', id: m.id, results, width, height, ms: performance.now() - t0 });
     } else if (m.type === 'image') {
       // createImageBitmap applies the EXIF orientation, as a viewer would show the photo
-      const bmp = await createImageBitmap(m.blob);
+      let bmp;
+      try {
+        bmp = await createImageBitmap(m.blob);
+      } catch (err) {
+        self.postMessage({ type: 'error', id: m.id, stage: 'image', imageError: true, message: String(err) });
+        return;
+      }
       const [width, height] = scaleFor(bmp.width, bmp.height);
       const rgba = pixels(bmp, width, height);
       bmp.close();
@@ -68,6 +78,7 @@ self.onmessage = async (e) => {
       self.postMessage({ type: 'result', id: m.id, results, width, height, ms: performance.now() - t0 });
     }
   } catch (err) {
+    if (err instanceof WebAssembly.RuntimeError) engine = null;
     self.postMessage({ type: 'error', id: m.id, stage: m.type, message: String((err && err.message) || err) });
   }
 };

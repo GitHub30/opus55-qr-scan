@@ -64,7 +64,7 @@ const appFile = emit('app', 'js', readFileSync(join(HERE, 'src', 'app.js')));
 for (const l of LANGS) {
   const m = T[l].meta;
   const manifest = {
-    id: './',
+    id: new URL(SITE).pathname, // unique on the shared github.io origin
     name: m.appName,
     short_name: m.shortName,
     description: m.description,
@@ -120,7 +120,7 @@ function page(l) {
     '@graph': [
       {
         '@type': 'WebApplication',
-        '@id': `${SITE}#app`,
+        '@id': `${url}#app`,
         name: m.appName,
         alternateName: ['QR Scanner', 'qrscan'],
         url,
@@ -146,7 +146,7 @@ function page(l) {
         description: m.description,
         inLanguage: m.htmlLang,
         isPartOf: { '@type': 'WebSite', '@id': `${SITE}#site`, name: m.appName, url: SITE },
-        mainEntity: { '@id': `${SITE}#app` },
+        mainEntity: { '@id': `${url}#app` },
         primaryImageOfPage: `${SITE}og.png`,
       },
       {
@@ -170,9 +170,9 @@ function page(l) {
   };
   // When the user opens the app, these strings drive the dynamic parts.
   const runtime = { lang: m.htmlLang, ui: u, base };
-  const langOptions = LANGS.map(
+  const langItems = LANGS.map(
     (x) =>
-      `<option value="${base}${dirOf(x)}" lang="${T[x].meta.htmlLang}"${x === l ? ' selected' : ''}>${esc(T[x].meta.langName)}</option>`,
+      `<li><a href="${base}${dirOf(x)}" hreflang="${T[x].meta.htmlLang}" lang="${T[x].meta.htmlLang}"${x === l ? ' aria-current="true"' : ''}>${esc(T[x].meta.langName)}</a></li>`,
   ).join('');
   const langLinks = LANGS.map(
     (x) =>
@@ -244,11 +244,10 @@ function page(l) {
     <a class="brand" href="${base}${dirOf(l)}">${ICON}<span>${esc(m.appName)}</span></a>
     <div class="topbar-actions">
       <button id="install" class="btn ghost" type="button" hidden aria-label="${esc(u.install)}" title="${esc(u.install)}">${I.download}<span>${esc(u.install)}</span></button>
-      <div class="lang">
-        ${I.globe}
-        <label class="sr-only" for="lang">${esc(u.langLabel)}</label>
-        <select id="lang" name="lang">${langOptions}</select>
-      </div>
+      <details class="lang-menu">
+        <summary aria-label="${esc(u.langLabel)}: ${esc(m.langName)}">${I.globe}<span>${esc(m.langName)}</span></summary>
+        <ul>${langItems}</ul>
+      </details>
     </div>
   </header>
 

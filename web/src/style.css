@@ -163,35 +163,92 @@ svg path {
   min-width: 0;
 }
 
-.lang {
+.lang-menu {
   position: relative;
-  display: flex;
-  align-items: center;
 }
 
-.lang svg {
+.lang-menu summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 32px 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 0.95rem;
+  cursor: pointer;
+  list-style: none;
+  white-space: nowrap;
+}
+
+.lang-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.lang-menu summary::after {
+  content: '';
   position: absolute;
-  left: 10px;
+  right: 14px;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  translate: 0 -70%;
+  rotate: 45deg;
+}
+
+.lang-menu[open] summary::after {
+  translate: 0 -30%;
+  rotate: 225deg;
+}
+
+.lang-menu summary svg {
   width: 1.1em;
   height: 1.1em;
-  pointer-events: none;
   color: var(--muted);
 }
 
-.lang select {
-  appearance: none;
-  min-height: 44px;
-  padding: 8px 34px 8px 34px;
-  border-radius: 999px;
+.lang-menu ul {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  min-width: 180px;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
   border: 1px solid var(--line);
-  background:
-    linear-gradient(45deg, transparent 50%, var(--muted) 50%) right 16px center / 6px 6px no-repeat,
-    linear-gradient(-45deg, transparent 50%, var(--muted) 50%) right 11px center / 6px 6px no-repeat,
-    var(--card);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.lang-menu a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
   color: var(--text);
-  font: inherit;
-  font-size: 0.95rem;
-  cursor: pointer;
+  text-decoration: none;
+}
+
+.lang-menu a:hover,
+.lang-menu a:focus-visible {
+  background: var(--bg-2);
+}
+
+.lang-menu a[aria-current='true'] {
+  font-weight: 700;
+}
+
+.lang-menu a[aria-current='true']::after {
+  content: '✓';
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--accent);
 }
 
 /* ------------------------------------------------------------------ buttons */
@@ -813,14 +870,6 @@ details p {
   overflow-wrap: anywhere;
 }
 
-.host .lock::before {
-  content: '🔒 ';
-}
-
-.host .unlock::before {
-  content: '⚠️ ';
-}
-
 .kv {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -864,6 +913,35 @@ details p {
 .toast.show {
   opacity: 1;
   translate: -50% 0;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.toast.show:has(button) {
+  pointer-events: auto;
+}
+
+.toast .btn {
+  flex: none;
+  border-color: rgb(255 255 255 / 0.35);
+  background: transparent;
+  color: #fff;
+}
+
+.warn-text {
+  margin: 0 0 12px;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.badge.warn {
+  margin: 0 6px;
+  background: #fde68a;
+  color: #713f12;
 }
 
 /* ------------------------------------------------------------------ footer */

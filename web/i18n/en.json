@@ -64,19 +64,51 @@
     "dropHere": "Drop an image here",
     "offlineReady": "Ready to work offline",
     "updateReady": "A new version is available. Reload to update.",
-    "codeCount": "{n} codes"
+    "codeCount": "{n} codes",
+    "reload": "Update",
+    "copyFailed": "Could not copy",
+    "reading": "Reading the image…",
+    "imageError": "The image could not be read.",
+    "wifiNone": "None (open)",
+    "wifiHidden": "Hidden network",
+    "call": "Call",
+    "sendSms": "Write SMS",
+    "sendMail": "Write email",
+    "openMap": "Open in map",
+    "cameraEnded": "The camera stopped.",
+    "framed": "Open this app in its own tab",
+    "dangerousTel": "The number contains special codes (* or #), so no call button is shown.",
+    "notSaved": "This contains a secret, so it was not saved to history."
   },
   "content": {
     "h1": "QR Scanner",
     "lead": "A free app that reads QR codes and Micro QR codes from your camera or images, right in the browser. Its own scanning engine, built for small, blurry and damaged codes, runs on your device in WebAssembly, so images never leave your device.",
     "featuresTitle": "Features",
     "features": [
-      { "t": "Reads tiny codes", "d": "Decodes codes down to about 1.25 pixels per module, and Micro QR codes." },
-      { "t": "Handles blur, damage and tilt", "d": "Recovers codes with a missing finder pattern, heavy blur, curved surfaces and steep angles." },
-      { "t": "Private by design", "d": "All analysis happens on your device. Video, images and results are never sent anywhere." },
-      { "t": "No install, works offline", "d": "Just open it in a browser. Add it to your home screen to run it full screen as an app, even offline." },
-      { "t": "Multiple codes and image files", "d": "Reads several codes in one frame, and codes in photos or screenshots." },
-      { "t": "Five languages", "d": "Japanese, English, Chinese, Korean and Vietnamese." }
+      {
+        "t": "Reads tiny codes",
+        "d": "Decodes codes down to about 1.25 pixels per module, and Micro QR codes."
+      },
+      {
+        "t": "Handles blur, damage and tilt",
+        "d": "Recovers codes with a missing finder pattern, heavy blur, curved surfaces and steep angles."
+      },
+      {
+        "t": "Private by design",
+        "d": "All analysis happens on your device. Video, images and results are never sent anywhere."
+      },
+      {
+        "t": "No install, works offline",
+        "d": "Just open it in a browser. Add it to your home screen to run it full screen as an app, even offline."
+      },
+      {
+        "t": "Multiple codes and image files",
+        "d": "Reads several codes in one frame, and codes in photos or screenshots."
+      },
+      {
+        "t": "Five languages",
+        "d": "Japanese, English, Chinese, Korean and Vietnamese."
+      }
     ],
     "howTitle": "How to use",
     "steps": [
@@ -86,12 +118,30 @@
     ],
     "faqTitle": "FAQ",
     "faq": [
-      { "q": "Is it free?", "a": "Yes. There is no sign-up and no ads, and every feature is free. The source code is open." },
-      { "q": "Are my images or results uploaded?", "a": "No. Camera video, images and results are processed on your device and never sent anywhere. History is stored only in this browser." },
-      { "q": "Which codes can it read?", "a": "QR codes (versions 1–40) and Micro QR codes (M1–M4). It recognises URLs, text, Wi-Fi settings, contacts, email addresses, phone numbers and more." },
-      { "q": "What if a code will not scan?", "a": "Hold the code large and centred, and keep the camera steady. Turn on the light in the dark and use zoom for small codes. You can also take a photo and use “Scan an image”." },
-      { "q": "Can I install it on my phone?", "a": "Yes. Choose “Add to Home Screen” in your browser menu to launch it full screen as an app that also works offline." },
-      { "q": "Which browsers are supported?", "a": "Recent versions of Chrome, Edge, Safari and Firefox, or any browser with WebAssembly and camera support. The camera requires an HTTPS connection." }
+      {
+        "q": "Is it free?",
+        "a": "Yes. There is no sign-up and no ads, and every feature is free. The source code is open."
+      },
+      {
+        "q": "Are my images or results uploaded?",
+        "a": "No. Camera video, images and results are processed on your device and never sent anywhere. History is stored only in this browser."
+      },
+      {
+        "q": "Which codes can it read?",
+        "a": "QR codes (versions 1–40) and Micro QR codes (M1–M4). It recognises URLs, text, Wi-Fi settings, contacts, email addresses, phone numbers and more."
+      },
+      {
+        "q": "What if a code will not scan?",
+        "a": "Hold the code large and centred, and keep the camera steady. Turn on the light in the dark and use zoom for small codes. You can also take a photo and use “Scan an image”."
+      },
+      {
+        "q": "Can I install it on my phone?",
+        "a": "Yes. Choose “Add to Home Screen” in your browser menu to launch it full screen as an app that also works offline."
+      },
+      {
+        "q": "Which browsers are supported?",
+        "a": "Recent versions of Chrome, Edge, Safari and Firefox, or any browser with WebAssembly and camera support. The camera requires an HTTPS connection."
+      }
     ],
     "footer": "Images and results never leave this device.",
     "source": "Source code (GitHub)",

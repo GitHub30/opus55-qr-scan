@@ -314,7 +314,7 @@ def markdown(res, decs, cats, ov, charts, ragg=None):
             real_tot[d] = (100.0 * c / e if e else float("nan"),
                            sum(rates) / len(rates) if rates else float("nan"),
                            t / n if n else float("nan"))
-    head = "| デコーダ | 合成: QR カテゴリ平均認識率 | 合成: 平均処理時間 (ms)※ | 誤認識 (件) |"
+    head = "| デコーダ | 合成: QR カテゴリ平均認識率 | 合成: 平均処理時間 (ms)※ | 合成: 誤認識 (件) |"
     sep = "|---|---:|---:|---:|"
     if real_tot:
         head += " 実写: 全コード認識率 | 実写: カテゴリ平均 | 実写: 平均処理時間 (ms) |"

@@ -1,6 +1,7 @@
 // Top-level decoding pipeline and C / C++ API.
 // SPDX-License-Identifier: Apache-2.0
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <memory>
@@ -156,6 +157,7 @@ struct PassConfig {
     int maxSymbols;
     BinarizerParams bin;
     int rowStep;
+    bool fallback = false;  // later passes get a smaller attempt budget
 };
 
 Result toResult(const SymbolResult& s, bool inverted, double scale, PointF offset) {
@@ -222,6 +224,10 @@ void runPass(const GrayView& g, const BitImage& bin, const PassConfig& pc, bool 
             }
         if (nStrong) *nStrong = strong;
     }
+    // a finder of >= 1.6 px modules spans several scan lines; single hits are mostly noise
+    finders.erase(std::remove_if(finders.begin(), finders.end(),
+                                 [](const FinderPattern& f) { return f.count < 2 && f.moduleSize >= 1.6; }),
+                  finders.end());
     if (finders.empty()) return;
     std::stable_sort(finders.begin(), finders.end(),
                      [](const FinderPattern& a, const FinderPattern& b) { return a.count > b.count; });
@@ -262,14 +268,26 @@ void runPass(const GrayView& g, const BitImage& bin, const PassConfig& pc, bool 
             }
         std::sort(triples.begin(), triples.end(),
                   [](const Triple& a, const Triple& b) { return a.score < b.score; });
-        const int maxAttempts = pc.effort == 0 ? 24 : pc.effort == 1 ? 96 : 400;
+        int maxAttempts = pc.effort == 0 ? 24 : pc.effort == 1 ? 96 : 400;
+        if (pc.fallback) maxAttempts /= 3;
         int attempts = 0;
+        // finder outlines are computed once per finder and shared by all triples
+        std::vector<int8_t> qstate(n, 0);
+        std::vector<std::array<PointF, 4>> quads(n);
+        auto outline = [&](int i) -> const PointF* {
+            if (!qstate[i]) qstate[i] = reader.finderOutline(finders[i], quads[i].data()) ? 1 : -1;
+            return qstate[i] > 0 ? quads[i].data() : nullptr;
+        };
         for (const Triple& t : triples) {
             if (used[t.a] || used[t.b] || used[t.c]) continue;
             if (++attempts > maxAttempts) break;
             SymbolResult s;
             QRSCAN_LOG(" triple %d %d %d score=%.3f\n", t.a, t.b, t.c, t.score);
-            if (reader.readQr(finders[t.a], finders[t.b], finders[t.c], s)) {
+            const PointF *qa = outline(t.a), *qb = outline(t.b), *qc = outline(t.c);
+            bool all = qa && qb && qc;
+            // when an outline is missing, let readQr use its own fall-back geometry
+            if (reader.readQr(finders[t.a], finders[t.b], finders[t.c], s, all ? qa : nullptr,
+                              all ? qb : nullptr, all ? qc : nullptr)) {
                 used[t.a] = used[t.b] = used[t.c] = 1;
                 markInside(s);
                 Result r = toResult(s, inverted, scale, offset);
@@ -279,7 +297,8 @@ void runPass(const GrayView& g, const BitImage& bin, const PassConfig& pc, bool 
         }
     }
     if (pc.formats & MicroQR) {
-        const int maxAttempts = pc.effort == 0 ? 16 : pc.effort == 1 ? 64 : 256;
+        int maxAttempts = pc.effort == 0 ? 16 : pc.effort == 1 ? 64 : 256;
+        if (pc.fallback) maxAttempts /= 4;
         int attempts = 0;
         for (int i = 0; i < n; ++i) {
             if (used[i]) continue;
@@ -310,6 +329,16 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
     pc.maxSymbols = opt.maxSymbols;
     pc.rowStep = pc.effort == 0 ? 2 : 1;
 
+    // heavy sensor noise: smooth before detection and sampling, raise the contrast floor
+    GrayImage smoothed;
+    const double noise = estimateNoise(view);
+    if (noise > 7.0) {
+        smooth3(view, smoothed);
+        view = smoothed.view();
+        pc.bin.minContrast = std::max(pc.bin.minContrast, (int)(noise * 0.375 * 4));
+        pc.bin.adaptiveMinContrast = 2 * pc.bin.minContrast;
+        QRSCAN_LOG("noise %.1f: smoothing, minContrast %d\n", noise, pc.bin.minContrast);
+    }
     BitImage bin;
     binarize(view, pc.bin, bin);
     std::vector<FinderPattern> seeds, seedsInv;
@@ -348,7 +377,9 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
             BitImage binUp;
             binarize(up.view(), pc.bin, binUp);
             QRSCAN_LOG(" roi upscaled %dx%d inverted=%d\n", up.width, up.height, (int)inverted);
-            runPass(up.view(), binUp, pc, inverted, 0.5, PointF(r.x0, r.y0), results, nullptr);
+            PassConfig pcr = pc;
+            pcr.fallback = true;
+            runPass(up.view(), binUp, pcr, inverted, 0.5, PointF(r.x0, r.y0), results, nullptr);
             if (!results.empty() && pc.maxSymbols == 1) return;
         }
     };
@@ -360,19 +391,31 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
         roiPass(inv.view(), seedsInv, nStrongInv, true);
         if (!results.empty()) return results;
     }
+    // low contrast against a bright or dark surrounding: local-mean threshold
+    {
+        PassConfig pcm = pc;
+        pcm.bin.meanWeight = 4;
+        pcm.fallback = true;
+        BitImage binM;
+        binarize(view, pcm.bin, binM);
+        runPass(view, binM, pcm, false, 1.0, PointF(0, 0), results, nullptr);
+        if (!results.empty()) return results;
+    }
     // large modules / heavy noise: half resolution
     if (std::min(width, height) >= 160) {
         GrayImage half;
         downscale2(view, half);
         BitImage binH;
         binarize(half.view(), pc.bin, binH);
-        runPass(half.view(), binH, pc, false, 2.0, PointF(0, 0), results, nullptr);
+        PassConfig pch = pc;
+        pch.fallback = true;
+        runPass(half.view(), binH, pch, false, 2.0, PointF(0, 0), results, nullptr);
         if (!results.empty()) return results;
         if (opt.tryInvert) {
             GrayImage halfInv;
             invertImage(half.view(), halfInv);
             invertBits(binH);
-            runPass(halfInv.view(), binH, pc, true, 2.0, PointF(0, 0), results, nullptr);
+            runPass(halfInv.view(), binH, pch, true, 2.0, PointF(0, 0), results, nullptr);
             if (!results.empty()) return results;
         }
     }

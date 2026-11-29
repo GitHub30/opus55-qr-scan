@@ -55,6 +55,7 @@ def main():
         zxingcpp = None
     stats = {"qrscan": [0, 0.0], "zxing": [0, 0.0]}
     fails = []
+    rendered = 0
     for i in range(a.n):
         if a.micro:
             txt = "".join(rng.choice(list("0123456789ABCDEF"), size=int(rng.integers(1, 12))))
@@ -75,6 +76,7 @@ def main():
             img, corners = render(m, p, rng)
         except ValueError:
             continue
+        rendered += 1
         t0 = time.perf_counter()
         res = qrscan.decode(img, effort=a.effort)
         t1 = time.perf_counter()
@@ -94,7 +96,7 @@ def main():
             t1 = time.perf_counter()
             stats["zxing"][0] += any(r.text == txt for r in zr)
             stats["zxing"][1] += t1 - t0
-    n = a.n
+    n = max(1, rendered)
     for k, (ok, t) in stats.items():
         if k == "zxing" and (a.nozx or not zxingcpp):
             continue

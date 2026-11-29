@@ -8,3 +8,5 @@ python/build/
 dist/
 bench/out/
 bench/data/
+web/dist/
+web/public/qrscan.wasm

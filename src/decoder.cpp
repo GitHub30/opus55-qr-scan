@@ -656,11 +656,15 @@ qrscan_results* qrscan_decode_gray(const uint8_t* data, int width, int height, i
     cpp.maxSymbols = o.max_symbols;
     auto* res = new (std::nothrow) qrscan_results;
     if (!res) return nullptr;
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
     try {
         res->storage = qrscan::decode(data, width, height, stride, cpp);
     } catch (...) {
         res->storage.clear();
     }
+#else
+    res->storage = qrscan::decode(data, width, height, stride, cpp);
+#endif
     res->items.resize(res->storage.size());
     for (size_t i = 0; i < res->storage.size(); ++i) {
         const qrscan::Result& r = res->storage[i];

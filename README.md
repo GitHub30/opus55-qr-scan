@@ -63,6 +63,25 @@ DENSO WAVE の読み取りエンジンは同社製品に組み込まれた商用
 （[後述](#denso-wave-との比較について)）。
 <!-- BENCH-SUMMARY:END -->
 
+## Web アプリ（カメラでスキャン）
+
+**https://github30.github.io/opus55-qr-scan/** — このライブラリを WebAssembly にして、ブラウザだけで動かした QR スキャナーです。
+
+- カメラ映像を Web Worker 内の WebAssembly（clang + WASI でビルドした 300 KB の `qrscan.wasm`）で解析し、端末の外には何も送信しません
+- フルスクリーン PWA（ホーム画面に追加・オフライン動作）、ライト／ズーム／カメラ切替、画像ファイル・貼り付け・ドロップからの読み取り、連続スキャン、履歴
+- 日本語・英語・中国語・韓国語・ベトナム語（言語ごとに静的ページを生成し hreflang で相互リンク）
+- OGP / Twitter Card、JSON-LD（WebApplication・HowTo・FAQPage）、sitemap.xml、robots.txt、llms.txt
+- Lighthouse（モバイル・デスクトップ、全 5 言語）で Performance / Accessibility / Best Practices / SEO すべて 100
+
+```bash
+sudo apt-get install clang lld wasi-libc libc++-18-dev-wasm32 libclang-rt-18-dev-wasm32
+web/wasm/build.sh              # web/public/qrscan.wasm
+node web/build.mjs             # web/dist/ に静的サイトを生成
+node web/tools/e2e.mjs http://localhost:8000/ fake-camera.y4m   # Playwright + 疑似カメラでの E2E テスト
+```
+
+`main` 相当のブランチへの push で `.github/workflows/pages.yml` がビルドして GitHub Pages にデプロイします。
+
 ## 特長
 
 - **極小コード**: 1 モジュールあたり 1.25 ピクセル程度まで読み取り可能。

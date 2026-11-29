@@ -156,7 +156,7 @@ def save_samples(samples, outdir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--categories", default="all")
-    ap.add_argument("--decoders", default="qrscan,zxing-cpp,zbar,opencv,opencv-aruco,wechat")
+    ap.add_argument("--decoders", default="qrscan,qrscan-fast,zxing-cpp,zbar,opencv,opencv-aruco,wechat")
     ap.add_argument("--plugin", action="append", default=[], help="module:Class adapter to add")
     ap.add_argument("--scale", type=float, default=1.0, help="multiply images per level")
     ap.add_argument("--repeat", type=int, default=3, help="timing repetitions per image")

@@ -522,7 +522,7 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
         return results;
     }
 
-    // tiny symbols: 2x super-resolution of the regions around small finder candidates
+    // tiny symbols: 2x bilinear upscaling of the regions around small finder candidates
     auto roiPass = [&](const GrayView& src, const std::vector<FinderPattern>& sd, int strong,
                        bool inverted) {
         for (const FinderPattern& f : sd)

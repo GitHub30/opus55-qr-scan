@@ -77,6 +77,8 @@ def load(paths):
             res["rows"] = [x for x in res["rows"] if (x["category"], x["level"], x["decoder"]) not in have]
             res["rows"] += r["rows"]
             res["meta"]["versions"].update(r["meta"].get("versions", {}))
+            if r["meta"].get("dataset"):
+                res["meta"]["real_repeat"] = r["meta"].get("repeat", 1)
     return res
 
 
@@ -131,9 +133,9 @@ def chart_module_size(rows, decs, colors, out):
     ax.set_ylabel("認識率 (%)")
     ax.set_ylim(-3, 103)
     ax.set_title("極小 QR コードの認識率（回転・ぼけ σ=0.4px・ノイズ σ=2）", loc="left", fontsize=11,
-                 pad=30)
-    ax.legend(frameon=False, ncol=len(decs), loc="lower left", bbox_to_anchor=(0, 1.0), fontsize=9,
-              handlelength=1.6, columnspacing=1.2)
+                 pad=44)
+    ax.legend(frameon=False, ncol=min(4, len(decs)), loc="lower left", bbox_to_anchor=(0, 1.0),
+              fontsize=9, handlelength=1.8, columnspacing=1.4, numpoints=1)
     fig.tight_layout()
     path = os.path.join(out, "module_size.png")
     fig.savefig(path, facecolor="white")
@@ -221,10 +223,10 @@ def chart_speed(rows, decs, cats, out):
     ax.set_xscale("log")
     ax.set_yticks(ys)
     ax.set_yticklabels(decs)
-    ax.set_ylim(len(decs) - 0.5, -0.7)
+    ax.set_ylim(len(decs) - 0.25, -0.75)
     ax.set_xlabel("1 画像あたりの平均処理時間 (ms, 対数軸, 単一スレッド)")
     ax.set_title("処理時間", loc="left", fontsize=11)
-    ax.legend(frameon=False, loc="lower right", fontsize=9)
+    ax.legend(frameon=False, loc="upper right", fontsize=9)
     fig.tight_layout()
     path = os.path.join(out, "speed.png")
     fig.savefig(path, facecolor="white")
@@ -242,10 +244,12 @@ def overall(rows, decs, cats):
             v = per.get(d)
             if not v:
                 continue
+            fp += v[4]
+            if c == "micro_qr":  # not supported by every decoder: keep the image set equal
+                continue
             t += v[2]
             n += v[3]
-            fp += v[4]
-            if c in ("negative", "micro_qr") or not v[1]:
+            if c == "negative" or not v[1]:
                 continue
             rates.append(v[0] / v[1])
         res[d] = {
@@ -256,11 +260,12 @@ def overall(rows, decs, cats):
     return res
 
 
-def chart_pareto(ov, decs, out):
+def chart_pareto(ov, decs, out, colors):
     fig, ax = plt.subplots(figsize=(6.4, 4.0))
     xs = [ov[d]["ms"] for d in decs]
     ys = [ov[d]["macro"] for d in decs]
-    ax.scatter(xs, ys, s=60, color=SERIES[0], edgecolors="white", linewidths=1.2, zorder=3)
+    ax.scatter(xs, ys, s=64, color=[colors[d] for d in decs], edgecolors="white", linewidths=1.5,
+               zorder=3)
     for d, x, y in zip(decs, xs, ys):
         ax.annotate(d, (x, y), textcoords="offset points", xytext=(7, -3), fontsize=9, color=INK)
     ax.set_xscale("log")
@@ -286,7 +291,10 @@ def markdown(res, decs, cats, ov, charts, ragg=None):
     L.append("# QR コード読み取りベンチマーク結果\n")
     L.append("- 実行日時: %s / CPU: %s (%s コア, 計測は単一スレッド)" % (
         m["date"], m.get("processor", ""), m.get("cpu_count", "")))
-    L.append("- Python %s / 計測: 1 画像あたり %d 回実行の中央値" % (m["python"], m["repeat"]))
+    timing = "合成画像は 1 画像あたり %d 回実行の最小値" % m["repeat"]
+    if "real_repeat" in m:
+        timing += "、実写は %d 回実行の%s" % (m["real_repeat"], "最小値" if m["real_repeat"] > 1 else "値")
+    L.append("- Python %s / 処理時間: %s（デコーダは画像ごとに順番を入れ替えて交互に実行）" % (m["python"], timing))
     L.append("- ライブラリ: " + ", ".join("%s %s" % (k, v) for k, v in m["versions"].items() if v))
     L.append("")
     L.append("## 総合\n")
@@ -306,7 +314,7 @@ def markdown(res, decs, cats, ov, charts, ragg=None):
             real_tot[d] = (100.0 * c / e if e else float("nan"),
                            sum(rates) / len(rates) if rates else float("nan"),
                            t / n if n else float("nan"))
-    head = "| デコーダ | 合成: QR カテゴリ平均認識率 | 合成: 平均処理時間 (ms) | 誤認識 (件) |"
+    head = "| デコーダ | 合成: QR カテゴリ平均認識率 | 合成: 平均処理時間 (ms)※ | 誤認識 (件) |"
     sep = "|---|---:|---:|---:|"
     if real_tot:
         head += " 実写: 全コード認識率 | 実写: カテゴリ平均 | 実写: 平均処理時間 (ms) |"
@@ -320,6 +328,9 @@ def markdown(res, decs, cats, ov, charts, ragg=None):
             rt = real_tot.get(d)
             line += (" %.1f%% | %.1f%% | %.1f |" % rt) if rt else " — | — | — |"
         L.append(line)
+    L.append("")
+    L.append("※ 認識率はコードを含む QR カテゴリの平均（各カテゴリを同じ重みで平均）、処理時間は"
+             "コードなし画像を含む全合成画像の平均。Micro QR は対応デコーダが限られるため総合値から除外しています。")
     L.append("")
     for name, path in charts:
         if path:
@@ -386,7 +397,7 @@ def main():
     ragg = real_rates(rows, decs)
     rcats = sorted(ragg)
     charts = [
-        ("精度と速度", chart_pareto(ov, decs, out)),
+        ("精度と速度", chart_pareto(ov, decs, out, colors)),
         ("極小コード", chart_module_size(rows, decs, colors, out)),
         ("カテゴリ別", chart_heatmap(rows, decs, cats, out)),
         ("処理時間", chart_speed(rows, decs, cats, out)),

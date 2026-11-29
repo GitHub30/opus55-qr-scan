@@ -9,7 +9,25 @@
 #define QRSCAN_SSE2 1
 #endif
 
+#if defined(_MSC_VER)
+#define QRSCAN_RESTRICT __restrict
+#else
+#define QRSCAN_RESTRICT __restrict__
+#endif
+
 namespace qrscan {
+
+namespace {
+
+// out[x] = min(out[x], in[x]) and the max counterpart (vectorisable)
+inline void minInto(uint8_t* QRSCAN_RESTRICT out, const uint8_t* QRSCAN_RESTRICT in, int n) {
+    for (int x = 0; x < n; ++x) out[x] = in[x] < out[x] ? in[x] : out[x];
+}
+inline void maxInto(uint8_t* QRSCAN_RESTRICT out, const uint8_t* QRSCAN_RESTRICT in, int n) {
+    for (int x = 0; x < n; ++x) out[x] = in[x] > out[x] ? in[x] : out[x];
+}
+
+}  // namespace
 
 void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
     const int W = img.width, H = img.height;
@@ -36,13 +54,8 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
         }
         for (int y = y0 + 1; y < y1; ++y) {
             const uint8_t* r = img.row(y);
-            uint8_t* mn = cmin.data();
-            uint8_t* mx = cmax.data();
-            for (int x = 0; x < W; ++x) {
-                uint8_t v = r[x];
-                mn[x] = v < mn[x] ? v : mn[x];
-                mx[x] = v > mx[x] ? v : mx[x];
-            }
+            minInto(cmin.data(), r, W);
+            maxInto(cmax.data(), r, W);
             if (meanW) {
                 uint16_t* cs = csum.data();
                 for (int x = 0; x < W; ++x) cs[x] = (uint16_t)(cs[x] + r[x]);
@@ -89,34 +102,7 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
         }
     }
 
-    // neighbourhood min / max (separable), for radius r and the inner radius 1
-    const int r = p.radius;
-    const bool adaptive = r >= 2 && p.adaptive;
-    std::vector<uint8_t> hmin((size_t)bw * bh), hmax((size_t)bw * bh);
-    std::vector<uint8_t> hmin1, hmax1;
-    if (adaptive) {
-        hmin1.resize((size_t)bw * bh);
-        hmax1.resize((size_t)bw * bh);
-    }
-    for (int by = 0; by < bh; ++by)
-        for (int bx = 0; bx < bw; ++bx) {
-            uint8_t mn = 255, mx = 0;
-            for (int k = std::max(0, bx - r); k <= std::min(bw - 1, bx + r); ++k) {
-                mn = std::min(mn, bmin[(size_t)by * bw + k]);
-                mx = std::max(mx, bmax[(size_t)by * bw + k]);
-            }
-            hmin[(size_t)by * bw + bx] = mn;
-            hmax[(size_t)by * bw + bx] = mx;
-            if (adaptive) {
-                uint8_t mn1 = 255, mx1 = 0;
-                for (int k = std::max(0, bx - 1); k <= std::min(bw - 1, bx + 1); ++k) {
-                    mn1 = std::min(mn1, bmin[(size_t)by * bw + k]);
-                    mx1 = std::max(mx1, bmax[(size_t)by * bw + k]);
-                }
-                hmin1[(size_t)by * bw + bx] = mn1;
-                hmax1[(size_t)by * bw + bx] = mx1;
-            }
-        }
+    const int r = std::max(1, p.radius);
     std::vector<int16_t> nmean;
     if (meanW) {
         std::vector<uint32_t> hs((size_t)bw * bh);
@@ -136,41 +122,88 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
                 nmean[(size_t)by * bw + bx] = (int16_t)((sum / (k1 - k0 + 1) + 128) >> 8);
             }
     }
-    std::vector<int16_t> thr((size_t)bw * bh, -1);
-    bool anyValid = false, anyInvalid = false;
-    for (int by = 0; by < bh; ++by) {
-        const int k0 = std::max(0, by - r), k1 = std::min(bh - 1, by + r);
-        for (int bx = 0; bx < bw; ++bx) {
-            uint8_t mn = 255, mx = 0;
-            for (int k = k0; k <= k1; ++k) {
-                uint8_t a = hmin[(size_t)k * bw + bx], b = hmax[(size_t)k * bw + bx];
-                mn = a < mn ? a : mn;
-                mx = b > mx ? b : mx;
-            }
+    // neighbourhood min / max (separable, vectorisable), for radius r and the inner radius 1
+    const bool adaptive = r >= 2 && p.adaptive;
+    const size_t nb = (size_t)bw * bh;
+    std::vector<uint8_t> h2min(nb), h2max(nb), h1min(adaptive ? nb : 0), h1max(adaptive ? nb : 0);
+    {
+        std::vector<uint8_t> pmin(bw + 2 * r), pmax(bw + 2 * r);
+        for (int by = 0; by < bh; ++by) {
+            std::fill(pmin.begin(), pmin.end(), 255);
+            std::fill(pmax.begin(), pmax.end(), 0);
+            std::memcpy(pmin.data() + r, bmin.data() + (size_t)by * bw, bw);
+            std::memcpy(pmax.data() + r, bmax.data() + (size_t)by * bw, bw);
+            uint8_t* omin = h2min.data() + (size_t)by * bw;
+            uint8_t* omax = h2max.data() + (size_t)by * bw;
+            // inner radius 1 first, then widen to radius r
             if (adaptive) {
-                // prefer the smaller window when it has enough contrast of its own: this
-                // keeps a bright / dark surrounding from biasing a low-contrast symbol
-                uint8_t mn1 = 255, mx1 = 0;
-                for (int k = std::max(0, by - 1); k <= std::min(bh - 1, by + 1); ++k) {
-                    mn1 = std::min(mn1, hmin1[(size_t)k * bw + bx]);
-                    mx1 = std::max(mx1, hmax1[(size_t)k * bw + bx]);
+                uint8_t* o1min = h1min.data() + (size_t)by * bw;
+                uint8_t* o1max = h1max.data() + (size_t)by * bw;
+                std::memcpy(o1min, pmin.data() + r - 1, bw);
+                std::memcpy(o1max, pmax.data() + r - 1, bw);
+                for (int k = r; k <= r + 1; ++k) {
+                    minInto(o1min, pmin.data() + k, bw);
+                    maxInto(o1max, pmax.data() + k, bw);
                 }
-                int c1 = mx1 - mn1;
-                if (c1 >= std::max(p.minContrast, p.adaptiveMinContrast) && c1 * 20 >= (mx - mn) * 7) {
-                    mn = mn1;
-                    mx = mx1;
+                std::memcpy(omin, o1min, bw);
+                std::memcpy(omax, o1max, bw);
+                for (int k = 0; k <= 2 * r; ++k) {
+                    if (k >= r - 1 && k <= r + 1) continue;
+                    minInto(omin, pmin.data() + k, bw);
+                    maxInto(omax, pmax.data() + k, bw);
                 }
-            }
-            if (mx - mn >= p.minContrast) {
-                int mid = (mn + mx + 1) >> 1;
-                if (meanW) mid = (meanW * nmean[(size_t)by * bw + bx] + (4 - meanW) * mid + 2) >> 2;
-                thr[(size_t)by * bw + bx] = (int16_t)mid;
-                anyValid = true;
             } else {
-                anyInvalid = true;
+                std::memcpy(omin, pmin.data(), bw);
+                std::memcpy(omax, pmax.data(), bw);
+                for (int k = 1; k <= 2 * r; ++k) {
+                    minInto(omin, pmin.data() + k, bw);
+                    maxInto(omax, pmax.data() + k, bw);
+                }
             }
         }
     }
+    std::vector<int16_t> thr(nb, -1);
+    bool anyValid = false, anyInvalid = false;
+    {
+        std::vector<uint8_t> v2min(bw), v2max(bw), v1min(bw), v1max(bw);
+        for (int by = 0; by < bh; ++by) {
+            std::fill(v2min.begin(), v2min.end(), 255);
+            std::fill(v2max.begin(), v2max.end(), 0);
+            for (int k = std::max(0, by - r); k <= std::min(bh - 1, by + r); ++k) {
+                minInto(v2min.data(), h2min.data() + (size_t)k * bw, bw);
+                maxInto(v2max.data(), h2max.data() + (size_t)k * bw, bw);
+            }
+            if (adaptive) {
+                std::fill(v1min.begin(), v1min.end(), 255);
+                std::fill(v1max.begin(), v1max.end(), 0);
+                for (int k = std::max(0, by - 1); k <= std::min(bh - 1, by + 1); ++k) {
+                    minInto(v1min.data(), h1min.data() + (size_t)k * bw, bw);
+                    maxInto(v1max.data(), h1max.data() + (size_t)k * bw, bw);
+                }
+            }
+            for (int bx = 0; bx < bw; ++bx) {
+                int mn = v2min[bx], mx = v2max[bx];
+                if (adaptive) {
+                    // prefer the smaller window when it has enough contrast of its own: this
+                    // keeps a bright / dark surrounding from biasing a low-contrast symbol
+                    int c1 = v1max[bx] - v1min[bx];
+                    if (c1 >= std::max(p.minContrast, p.adaptiveMinContrast) && c1 * 20 >= (mx - mn) * 7) {
+                        mn = v1min[bx];
+                        mx = v1max[bx];
+                    }
+                }
+                if (mx - mn >= p.minContrast) {
+                    int mid = (mn + mx + 1) >> 1;
+                    if (meanW) mid = (meanW * nmean[(size_t)by * bw + bx] + (4 - meanW) * mid + 2) >> 2;
+                    thr[(size_t)by * bw + bx] = (int16_t)mid;
+                    anyValid = true;
+                } else {
+                    anyInvalid = true;
+                }
+            }
+        }
+    }
+
     // propagate thresholds into low-contrast blocks from the nearest valid neighbours
     if (!anyValid) {
         std::fill(thr.begin(), thr.end(), 0);
@@ -224,10 +257,10 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
 double estimateNoise(const GrayView& img) {
     uint32_t hist[256] = {0};
     uint32_t n = 0;
-    const int step = std::max(1, img.height / 48);
+    const int step = std::max(1, img.height / 32);
     for (int y = 1; y < img.height; y += step) {
         const uint8_t* r = img.row(y);
-        for (int x = 1; x < img.width; x += 2) {
+        for (int x = 1; x < img.width; x += 3) {
             int d = r[x] - r[x - 1];
             ++hist[d < 0 ? -d : d];
             ++n;
@@ -277,18 +310,43 @@ void invertBits(BitImage& img) {
     for (size_t i = 0; i < n; ++i) p[i] ^= 1;
 }
 
+void invertInto(const GrayView& in, GrayImage& out) {
+    out.width = in.width;
+    out.height = in.height;
+    out.pixels.resize((size_t)in.width * in.height);
+    for (int y = 0; y < in.height; ++y) {
+        const uint8_t* QRSCAN_RESTRICT src = in.row(y);
+        uint8_t* QRSCAN_RESTRICT dst = out.pixels.data() + (size_t)y * in.width;
+        for (int x = 0; x < in.width; ++x) dst[x] = (uint8_t)(255 - src[x]);
+    }
+}
+
 void downscale2(const GrayView& in, GrayImage& out) {
     out.width = in.width / 2;
     out.height = in.height / 2;
     out.pixels.resize((size_t)out.width * out.height);
-    std::vector<uint16_t> sum((size_t)in.width);
+    const int OW = out.width;
     for (int y = 0; y < out.height; ++y) {
         const uint8_t* r0 = in.row(2 * y);
         const uint8_t* r1 = in.row(2 * y + 1);
-        for (int x = 0; x < 2 * out.width; ++x) sum[x] = (uint16_t)(r0[x] + r1[x]);
-        uint8_t* o = out.pixels.data() + (size_t)y * out.width;
-        const uint16_t* sp = sum.data();
-        for (int x = 0; x < out.width; ++x) o[x] = (uint8_t)((sp[2 * x] + sp[2 * x + 1] + 2) >> 2);
+        uint8_t* o = out.pixels.data() + (size_t)y * OW;
+        int x = 0;
+#ifdef QRSCAN_SSE2
+        const __m128i lowMask = _mm_set1_epi16(0x00FF), one = _mm_set1_epi16(1);
+        for (; x + 16 <= OW; x += 16) {
+            __m128i v0 = _mm_avg_epu8(_mm_loadu_si128((const __m128i*)(r0 + 2 * x)),
+                                      _mm_loadu_si128((const __m128i*)(r1 + 2 * x)));
+            __m128i v1 = _mm_avg_epu8(_mm_loadu_si128((const __m128i*)(r0 + 2 * x + 16)),
+                                      _mm_loadu_si128((const __m128i*)(r1 + 2 * x + 16)));
+            __m128i s0 = _mm_add_epi16(_mm_and_si128(v0, lowMask), _mm_srli_epi16(v0, 8));
+            __m128i s1 = _mm_add_epi16(_mm_and_si128(v1, lowMask), _mm_srli_epi16(v1, 8));
+            s0 = _mm_srli_epi16(_mm_add_epi16(s0, one), 1);
+            s1 = _mm_srli_epi16(_mm_add_epi16(s1, one), 1);
+            _mm_storeu_si128((__m128i*)(o + x), _mm_packus_epi16(s0, s1));
+        }
+#endif
+        for (; x < OW; ++x)
+            o[x] = (uint8_t)((r0[2 * x] + r0[2 * x + 1] + r1[2 * x] + r1[2 * x + 1] + 2) >> 2);
     }
 }
 

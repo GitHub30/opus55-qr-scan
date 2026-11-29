@@ -391,8 +391,8 @@ int timingDimension(const GrayView& g, PointF A, PointF B, PointF C, double dEst
 // (orientation from the 4th harmonic of the radius) and a line is fitted to each.
 // Corners are returned in order of increasing angle.
 bool finderQuad(const GrayView& g, PointF c, double m, PointF quad[4]) {
-    const int N = 40;
-    const double maxR = 6.5 * m, step = std::max(0.2, m / 8);
+    const int N = 32;
+    const double maxR = 6.0 * m, step = std::max(0.25, m / 6);
     const int n = (int)(maxR / step) + 1;
     const int nIn = std::min(n, (int)(4.6 * m / step) + 1);
     struct EP {
@@ -661,7 +661,7 @@ bool SymbolReader::readQrWithDimension(const TripleGeometry& tg, int d, double m
         const double minScore = 0.3 * contrast;
         if (version < 7) {
             double u0 = d - 6.5, v0 = d - 6.5, u, v;
-            double rad = tg.quads && haveH ? 2.0 : std::max(3.0, 0.1 * d);
+            double rad = tg.quads && haveH ? 1.25 : std::max(3.0, 0.1 * d);
             double sc = tplLocate(gray_, H, u0, v0, at, rad, u, v);
             if (sc > minScore) {
                 S.push_back({u0, v0});

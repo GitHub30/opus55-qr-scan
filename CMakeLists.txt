@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(qrscan VERSION 0.1.0 LANGUAGES CXX)
+project(qrscan VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,6 +41,11 @@ if(QRSCAN_BUILD_TOOLS)
   add_executable(qrscan-cli tools/qrscan_cli.cpp)
   target_link_libraries(qrscan-cli PRIVATE qrscan)
   set_target_properties(qrscan-cli PROPERTIES OUTPUT_NAME qrscan)
+
+  enable_language(C)
+  add_executable(c_example examples/c_example.c)
+  target_link_libraries(c_example PRIVATE qrscan)
+  set_target_properties(c_example PROPERTIES LINKER_LANGUAGE CXX)
 endif()
 
 if(QRSCAN_BUILD_TESTS)

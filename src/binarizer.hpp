@@ -29,6 +29,9 @@ double estimateNoise(const GrayView& img);
 // 3x3 binomial (Gaussian) smoothing.
 void smooth3(const GrayView& in, GrayImage& out);
 
+// out = 255 - in
+void invertInto(const GrayView& in, GrayImage& out);
+
 // 2x box downscale.
 void downscale2(const GrayView& in, GrayImage& out);
 

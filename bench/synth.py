@@ -65,8 +65,39 @@ def _background(rng, w, h, clutter):
     return bg
 
 
-def render(matrix: np.ndarray, p: RenderParams, rng: np.random.Generator):
-    """Render a module matrix (1 = dark).  Returns (uint8 image, 4x2 corner array)."""
+def postprocess(img: np.ndarray, p: RenderParams, rng: np.random.Generator) -> np.ndarray:
+    """Optical blur, illumination gradient, sensor noise, quantisation and JPEG."""
+    H, W = img.shape
+    if p.gradient > 0:
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        ang = rng.uniform(0, 2 * math.pi)
+        g = (np.cos(ang) * (xx - W / 2) + np.sin(ang) * (yy - H / 2)) / (0.5 * max(W, H))
+        img = img * (1 + p.gradient * g)
+    if p.blur_sigma_px > 0:
+        img = cv2.GaussianBlur(img, (0, 0), p.blur_sigma_px)
+    if p.noise_sigma > 0:
+        img = img + rng.normal(0, p.noise_sigma, size=img.shape).astype(np.float32)
+    if p.invert:
+        img = 255 - img
+    img = np.clip(np.rint(img), 0, 255).astype(np.uint8)
+    if p.jpeg_quality > 0:
+        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, int(p.jpeg_quality)])
+        img = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
+    return img
+
+
+def background(rng, w, h, clutter=True):
+    return _background(rng, w, h, clutter)
+
+
+def render(matrix: np.ndarray, p: RenderParams, rng: np.random.Generator, bg=None, post=True,
+           origin=(0, 0)):
+    """Render a module matrix (1 = dark).  Returns (uint8 image, 4x2 corner array).
+
+    With ``bg`` (float32 image) the symbol is composited into the region of ``bg`` of
+    size p.canvas at ``origin``; ``post=False`` skips blur / noise / JPEG so that several
+    symbols can be composited before post-processing the whole frame.
+    """
     m = np.asarray(matrix, dtype=np.uint8)
     if p.mirror:
         m = m.T.copy()
@@ -101,7 +132,12 @@ def render(matrix: np.ndarray, p: RenderParams, rng: np.random.Generator):
     Hinv = np.linalg.inv(Hm)
 
     ss = p.supersample
-    bg = _background(rng, W, H, p.clutter)
+    full = bg
+    if full is None:
+        bg = _background(rng, W, H, p.clutter)
+    else:
+        ox0, oy0 = origin
+        bg = full[oy0:oy0 + H, ox0:ox0 + W]
     # super-sampled coordinates restricted to the symbol bounding box
     x0 = int(max(0, math.floor(pts[:, 0].min()) - 2))
     x1 = int(min(W, math.ceil(pts[:, 0].max()) + 2))
@@ -140,22 +176,11 @@ def render(matrix: np.ndarray, p: RenderParams, rng: np.random.Generator):
     inside = inside_sym.reshape(bh, ss, bw, ss).mean(axis=(1, 3))
     region = bg[y0:y1, x0:x1]
     bg[y0:y1, x0:x1] = region * (1 - inside) + sym * inside
-    img = bg
-    if p.gradient > 0:
-        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-        ang = rng.uniform(0, 2 * math.pi)
-        g = (np.cos(ang) * (xx - W / 2) + np.sin(ang) * (yy - H / 2)) / (0.5 * max(W, H))
-        img = img * (1 + p.gradient * g)
-    if p.blur_sigma_px > 0:
-        img = cv2.GaussianBlur(img, (0, 0), p.blur_sigma_px)
-    if p.noise_sigma > 0:
-        img = img + rng.normal(0, p.noise_sigma, size=img.shape).astype(np.float32)
-    if p.invert:
-        img = 255 - img
-    img = np.clip(np.rint(img), 0, 255).astype(np.uint8)
-    if p.jpeg_quality > 0:
-        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, int(p.jpeg_quality)])
-        img = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
     corners = cv2.perspectiveTransform(
         np.array([[[0, 0], [d, 0], [d, d], [0, d]]], dtype=np.float32), Hm)[0]
+    if full is not None:
+        corners = corners + np.array(origin, dtype=np.float32)
+    if not post:
+        return (full if full is not None else bg), corners
+    img = postprocess(full if full is not None else bg, p, rng)
     return img, corners

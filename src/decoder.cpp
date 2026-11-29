@@ -16,6 +16,19 @@
 
 namespace qrscan {
 
+// pass statistics for tuning (QRSCAN_STATS=1 prints the pass that decoded)
+static bool statsEnabled() {
+    static const bool on = [] {
+        const char* e = std::getenv("QRSCAN_STATS");
+        return e && *e && *e != '0';
+    }();
+    return on;
+}
+#define QRSCAN_STAT(name)                                      \
+    do {                                                       \
+        if (statsEnabled()) std::fprintf(stderr, "PASS %s\n", name); \
+    } while (0)
+
 bool debugEnabled() {
     static const bool on = [] {
         const char* e = std::getenv("QRSCAN_DEBUG");
@@ -205,9 +218,11 @@ bool duplicate(const std::vector<Result>& res, const Result& r) {
 
 constexpr double kTinyModule = 2.5;
 
-void runPass(const GrayView& g, const BitImage& bin, const PassConfig& pc, bool inverted,
+// With `invStore`, `src` is the non-inverted image: the inverted copy needed for
+// sampling is only built when the (inverted) binary image yields finder candidates.
+void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, bool inverted,
              double scale, PointF offset, std::vector<Result>& results,
-             std::vector<FinderPattern>* seeds, int* nStrong = nullptr) {
+             std::vector<FinderPattern>* seeds, int* nStrong = nullptr, GrayImage* invStore = nullptr) {
     FinderParams fp;
     fp.rowStep = pc.rowStep;
     fp.weakMaxModule = seeds ? kTinyModule : 0;
@@ -229,6 +244,11 @@ void runPass(const GrayView& g, const BitImage& bin, const PassConfig& pc, bool 
                                  [](const FinderPattern& f) { return f.count < 2 && f.moduleSize >= 1.6; }),
                   finders.end());
     if (finders.empty()) return;
+    GrayView g = src;
+    if (invStore) {
+        if (invStore->pixels.empty()) invertInto(src, *invStore);
+        g = invStore->view();
+    }
     std::stable_sort(finders.begin(), finders.end(),
                      [](const FinderPattern& a, const FinderPattern& b) { return a.count > b.count; });
     const size_t maxFinders = pc.effort >= 2 ? 300 : 160;
@@ -345,24 +365,13 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
     int nStrong = 0, nStrongInv = 0;
     const bool tiny = pc.effort >= 1;
     runPass(view, bin, pc, false, 1.0, PointF(0, 0), results, tiny ? &seeds : nullptr, &nStrong);
-    if (!results.empty()) return results;
-    auto invertImage = [](const GrayView& v, GrayImage& out) {
-        out.width = v.width;
-        out.height = v.height;
-        out.pixels.resize((size_t)v.width * v.height);
-        for (int y = 0; y < v.height; ++y) {
-            const uint8_t* s = v.row(y);
-            uint8_t* d = out.pixels.data() + (size_t)y * v.width;
-            for (int x = 0; x < v.width; ++x) d[x] = 255 - s[x];
-        }
-    };
-    GrayImage inv;
+    if (!results.empty()) { QRSCAN_STAT("normal"); return results; }
+    GrayImage inv;  // built lazily by the inverted passes
     if (opt.tryInvert) {
-        invertImage(view, inv);
         invertBits(bin);  // the local threshold is symmetric, no need to binarise again
-        runPass(inv.view(), bin, pc, true, 1.0, PointF(0, 0), results, tiny ? &seedsInv : nullptr,
-                &nStrongInv);
-        if (!results.empty()) return results;
+        runPass(view, bin, pc, true, 1.0, PointF(0, 0), results, tiny ? &seedsInv : nullptr,
+                &nStrongInv, &inv);
+        if (!results.empty()) { QRSCAN_STAT("inverted"); return results; }
     }
     if (pc.effort == 0) return results;
     // tiny symbols: 2x super-resolution of the regions around small finder candidates
@@ -385,11 +394,12 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
     };
     if (!seeds.empty()) {
         roiPass(view, seeds, nStrong, false);
-        if (!results.empty()) return results;
+        if (!results.empty()) { QRSCAN_STAT("tiny"); return results; }
     }
-    if (opt.tryInvert && !seedsInv.empty()) {
+    if (opt.tryInvert && !seedsInv.empty() && pc.effort >= 2) {
+        if (inv.pixels.empty()) invertInto(view, inv);
         roiPass(inv.view(), seedsInv, nStrongInv, true);
-        if (!results.empty()) return results;
+        if (!results.empty()) { QRSCAN_STAT("tiny-inv"); return results; }
     }
     // low contrast against a bright or dark surrounding: local-mean threshold
     {
@@ -399,7 +409,7 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
         BitImage binM;
         binarize(view, pcm.bin, binM);
         runPass(view, binM, pcm, false, 1.0, PointF(0, 0), results, nullptr);
-        if (!results.empty()) return results;
+        if (!results.empty()) { QRSCAN_STAT("mean"); return results; }
     }
     // large modules / heavy noise: half resolution
     if (std::min(width, height) >= 160) {
@@ -410,13 +420,12 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
         PassConfig pch = pc;
         pch.fallback = true;
         runPass(half.view(), binH, pch, false, 2.0, PointF(0, 0), results, nullptr);
-        if (!results.empty()) return results;
-        if (opt.tryInvert) {
+        if (!results.empty()) { QRSCAN_STAT("half"); return results; }
+        if (opt.tryInvert && pc.effort >= 2) {
             GrayImage halfInv;
-            invertImage(half.view(), halfInv);
             invertBits(binH);
-            runPass(halfInv.view(), binH, pch, true, 2.0, PointF(0, 0), results, nullptr);
-            if (!results.empty()) return results;
+            runPass(half.view(), binH, pch, true, 2.0, PointF(0, 0), results, nullptr, nullptr, &halfInv);
+            if (!results.empty()) { QRSCAN_STAT("half-inv"); return results; }
         }
     }
     if (pc.effort >= 2) {
@@ -427,7 +436,7 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
         BitImage bin2;
         binarize(view, pc2.bin, bin2);
         runPass(view, bin2, pc2, false, 1.0, PointF(0, 0), results, nullptr);
-        if (!results.empty()) return results;
+        if (!results.empty()) { QRSCAN_STAT("alt"); return results; }
     }
     return results;
 }

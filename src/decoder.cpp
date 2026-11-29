@@ -362,6 +362,8 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
         int attempts = 0;
         for (int i = 0; i < n; ++i) {
             if (used[i]) continue;
+            // fall-back passes see more texture: only well-supported candidates
+            if (pc.fallback && finders[i].count < 3) continue;
             if (++attempts > maxAttempts) break;
             SymbolResult s;
             if (reader.readMicroQr(finders[i], s)) {
@@ -392,6 +394,7 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
     // heavy sensor noise: smooth before detection and sampling, raise the contrast floor
     GrayImage smoothed;
     const double noise = estimateNoise(view);
+    if (noise > 3.0 && noise <= 7.0) pc.bin.minContrast = std::max(pc.bin.minContrast, (int)(6 * noise));
     if (noise > 7.0) {
         smooth3(view, smoothed);
         view = smoothed.view();

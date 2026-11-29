@@ -214,6 +214,10 @@ LayoutEntry gQr[40];
 LayoutEntry gMqr[4];
 
 const LayoutEntry& entry(SymbolType type, int version) {
+    if (type == SymbolType::QR)
+        version = std::clamp(version, 1, 40);
+    else
+        version = std::clamp(version, 1, 4);
     LayoutEntry& e = type == SymbolType::QR ? gQr[version - 1] : gMqr[version - 1];
     std::call_once(e.once, [&] {
         if (type == SymbolType::QR) {

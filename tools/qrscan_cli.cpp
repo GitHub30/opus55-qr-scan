@@ -1,6 +1,8 @@
 // qrscan command line tool: decode PGM / PPM images.
 //   qrscan [--fast|--thorough] [--repeat N] image.pgm ...
 // SPDX-License-Identifier: Apache-2.0
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -60,6 +62,7 @@ bool loadPnm(const char* path, std::vector<uint8_t>& gray, int& w, int& h) {
 int main(int argc, char** argv) {
     qrscan::Options opt;
     int repeat = 1;
+    bool useMin = false, quiet = false;
     std::vector<const char*> files;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--fast"))
@@ -72,6 +75,10 @@ int main(int argc, char** argv) {
             opt.formats = qrscan::QR;
         else if (!std::strcmp(argv[i], "--micro"))
             opt.formats = qrscan::MicroQR;
+        else if (!std::strcmp(argv[i], "--min"))
+            useMin = true;
+        else if (!std::strcmp(argv[i], "--quiet"))
+            quiet = true;
         else if (!std::strcmp(argv[i], "--repeat") && i + 1 < argc)
             repeat = std::max(1, std::atoi(argv[++i]));
         else if (!std::strcmp(argv[i], "--version")) {
@@ -87,6 +94,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     int failures = 0;
+    double sumMs = 0;
     for (const char* f : files) {
         std::vector<uint8_t> gray;
         int w, h;
@@ -96,11 +104,19 @@ int main(int argc, char** argv) {
             continue;
         }
         std::vector<qrscan::Result> res;
-        auto t0 = std::chrono::steady_clock::now();
-        for (int r = 0; r < repeat; ++r) res = qrscan::decode(gray.data(), w, h, w, opt);
-        auto t1 = std::chrono::steady_clock::now();
-        double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / repeat;
+        double total = 0, best = 1e30;
+        for (int r = 0; r < repeat; ++r) {
+            auto t0 = std::chrono::steady_clock::now();
+            res = qrscan::decode(gray.data(), w, h, w, opt);
+            auto t1 = std::chrono::steady_clock::now();
+            double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            total += ms;
+            best = std::min(best, ms);
+        }
+        double ms = useMin ? best : total / repeat;
+        sumMs += ms;
         std::printf("%s: %zu symbol(s), %.3f ms\n", f, res.size(), ms);
+        if (quiet) continue;
         for (const auto& r : res) {
             std::printf("  %s %s%d-%c mask=%d%s%s ec=%d module=%.2fpx  [%.1f,%.1f %.1f,%.1f %.1f,%.1f %.1f,%.1f]\n",
                         r.format == qrscan::QR ? "QR" : "MicroQR", r.format == qrscan::QR ? "v" : "M",
@@ -112,5 +128,6 @@ int main(int argc, char** argv) {
         }
         if (res.empty()) ++failures;
     }
+    if (files.size() > 1) std::printf("total %.3f ms over %zu files\n", sumMs, files.size());
     return failures ? 1 : 0;
 }

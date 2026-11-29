@@ -162,6 +162,27 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
             }
         }
     }
+    // Edge evidence: the largest per-block range in the window.  A smooth illumination
+    // ramp has window contrast but no block with a sizeable range of its own; such
+    // windows are treated like flat ones (no noise-driven dark / light speckle).
+    std::vector<uint8_t> edge(nb);
+    {
+        std::vector<uint8_t> rng(nb), hr(nb), pr(bw + 2 * r);
+        for (size_t i = 0; i < nb; ++i) rng[i] = (uint8_t)(bmax[i] - bmin[i]);
+        for (int by = 0; by < bh; ++by) {
+            std::fill(pr.begin(), pr.end(), 0);
+            std::memcpy(pr.data() + r, rng.data() + (size_t)by * bw, bw);
+            uint8_t* o = hr.data() + (size_t)by * bw;
+            std::memcpy(o, pr.data(), bw);
+            for (int k = 1; k <= 2 * r; ++k) maxInto(o, pr.data() + k, bw);
+        }
+        for (int by = 0; by < bh; ++by) {
+            uint8_t* o = edge.data() + (size_t)by * bw;
+            std::memset(o, 0, bw);
+            for (int k = std::max(0, by - r); k <= std::min(bh - 1, by + r); ++k)
+                maxInto(o, hr.data() + (size_t)k * bw, bw);
+        }
+    }
     std::vector<int16_t> thr(nb, -1);
     bool anyValid = false, anyInvalid = false;
     {
@@ -192,7 +213,7 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out) {
                         mx = v1max[bx];
                     }
                 }
-                if (mx - mn >= p.minContrast) {
+                if (mx - mn >= p.minContrast && edge[(size_t)by * bw + bx] >= p.minContrast) {
                     int mid = (mn + mx + 1) >> 1;
                     if (meanW) mid = (meanW * nmean[(size_t)by * bw + bx] + (4 - meanW) * mid + 2) >> 2;
                     thr[(size_t)by * bw + bx] = (int16_t)mid;

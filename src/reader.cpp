@@ -52,6 +52,20 @@ const std::vector<TPoint>& finderTemplate() {
     return t;
 }
 
+// Sparse finder template (axis and diagonal samples on each ring) for coarse scans.
+const std::vector<TPoint>& finderTemplateSparse() {
+    static const std::vector<TPoint> t = [] {
+        std::vector<TPoint> v;
+        v.push_back({0, 0, -1.f / 9});
+        const int dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+        for (int ring = 2; ring <= 4; ++ring)
+            for (auto& d : dirs)
+                v.push_back({(float)(d[0] * ring), (float)(d[1] * ring), ring == 3 ? -1.f / 9 : 1.f / 16});
+        return v;
+    }();
+    return t;
+}
+
 const std::vector<TPoint>& alignTemplate() {
     static const std::vector<TPoint> t = buildTemplate(2, [](int r) { return r != 1; });
     return t;
@@ -953,10 +967,11 @@ bool SymbolReader::readQr(const FinderPattern& fa, const FinderPattern& fb,
     }
     QRSCAN_LOG("  dEst=%.2f (AB %.2f AC %.2f) timing=%d ms=%.2f quads=%d\n", dEst, dAB, dAC, dT, ms,
                (int)tg.quads);
+    if (dims.empty()) return false;
     if (!tg.quads) {
         // No outlines: affine model from the centres.  Reject random triples cheaply, then
         // refine the centres once by template correlation (independent of the dimension).
-        int d0 = dims.empty() ? dR : dims[0];
+        int d0 = dims[0];
         PointF src[3] = {{3.5, 3.5}, {d0 - 3.5, 3.5}, {3.5, d0 - 3.5}};
         PointF dst[3] = {A, B, C};
         Homography H0;
@@ -1016,20 +1031,33 @@ bool SymbolReader::readMicroQr(const FinderPattern& f, SymbolResult& out) {
     // 1. orientation (mod 90 degrees): template scan, centroid of the plateau
     const int nA = 36;
     const double scales[4] = {0.72, 0.84, 1.0, 1.15};
-    double sc[4][nA];
-    double best = -1e30;
-    int bs = 2, ba = 0;
+    // coarse: sparse template over angle x scale, then the full template on the best scale
+    const auto& fs = finderTemplateSparse();
+    double coarseBest = -1e30;
+    int bs = 2;
     for (int si = 0; si < 4; ++si)
         for (int ai = 0; ai < nA; ++ai) {
             double a = ai * (kPi / 2) / nA;
             PointF eu = rot(a, m0 * scales[si]);
-            sc[si][ai] = tplScore(gray_, axes(c0, eu, perp(eu)), 3.5, 3.5, ft);
-            if (sc[si][ai] > best) {
-                best = sc[si][ai];
+            double v = tplScore(gray_, axes(c0, eu, perp(eu)), 3.5, 3.5, fs);
+            if (v > coarseBest) {
+                coarseBest = v;
                 bs = si;
-                ba = ai;
             }
         }
+    if (coarseBest < 6) return false;
+    double sc[4][nA];
+    double best = -1e30;
+    int ba = 0;
+    for (int ai = 0; ai < nA; ++ai) {
+        double a = ai * (kPi / 2) / nA;
+        PointF eu = rot(a, m0 * scales[bs]);
+        sc[bs][ai] = tplScore(gray_, axes(c0, eu, perp(eu)), 3.5, 3.5, ft);
+        if (sc[bs][ai] > best) {
+            best = sc[bs][ai];
+            ba = ai;
+        }
+    }
     if (best < 6) return false;
     double mean = 0;
     for (int ai = 0; ai < nA; ++ai) mean += sc[bs][ai];

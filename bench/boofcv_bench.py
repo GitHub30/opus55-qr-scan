@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-photo benchmark on the public BoofCV QR detection dataset (qrcodes_v3).
 
-The dataset (550 photos in 16 categories, ~200 MB) is not redistributed here.
+The dataset (536 photos with 1232 symbols in 16 categories, ~200 MB) is not redistributed here.
 Download and unpack it, then point this script at the ``detection`` folder:
 
     curl -O https://boofcv.org/notwiki/regression/fiducial/qrcodes_v3.zip
@@ -75,7 +75,9 @@ def main():
             txt = os.path.join(folder, os.path.splitext(fn)[0] + ".txt")
             if not os.path.exists(txt):
                 continue
-            gray = cv2.imread(os.path.join(folder, fn), cv2.IMREAD_GRAYSCALE)
+            # The ground truth refers to the stored pixels: do not apply the EXIF
+            # orientation (several photos carry orientation 6, i.e. a 90 degree turn).
+            gray = cv2.imread(os.path.join(folder, fn), cv2.IMREAD_GRAYSCALE | cv2.IMREAD_IGNORE_ORIENTATION)
             if gray is None:
                 continue
             samples.append((gray, load_truth(txt)))
@@ -124,7 +126,7 @@ def main():
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     meta = {"date": time.strftime("%Y-%m-%d %H:%M:%S"), "python": platform.python_version(),
             "machine": platform.machine(), "repeat": a.repeat, "versions": decoders.library_versions(),
-            "dataset": "BoofCV qrcodes_v3 detection"}
+            "dataset": "BoofCV qrcodes_v3 detection", "orientation": "stored pixels (EXIF orientation ignored)"}
     with open(a.out, "w") as f:
         json.dump({"meta": meta, "rows": rows}, f, indent=1)
     print("wrote", a.out)

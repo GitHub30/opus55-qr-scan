@@ -268,6 +268,15 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
             if (!used[i] && insideQuad(s.corners, PointF(finders[i].x, finders[i].y), 2 * s.moduleSize))
                 used[i] = 1;
     };
+    // symbols read by an earlier pass (another pyramid level or region): not tried again
+    for (const Result& r : results) {
+        PointF q[4];
+        for (int k = 0; k < 4; ++k)
+            q[k] = PointF((r.corners[k].x - offset.x) / scale, (r.corners[k].y - offset.y) / scale);
+        const double m = r.moduleSize / scale;
+        for (int i = 0; i < n; ++i)
+            if (!used[i] && insideQuad(q, PointF(finders[i].x, finders[i].y), 2 * m)) used[i] = 1;
+    }
 
     // Rotation-invariant finder check: the circle of radius 2.2 modules lies inside the
     // light ring for every orientation, the circle of radius 0.9 inside the dark centre.
@@ -515,7 +524,20 @@ std::vector<Result> decode(const uint8_t* gray, int width, int height, int strid
     };
 
     // 1. start level, both polarities
-    if (levelPass(start, true)) return results;
+    if (levelPass(start, true)) {
+        // Large photos with many symbols (a sheet of labels): when the symbols read at
+        // the start level are small there, others of the same size may have failed, so
+        // the next finer level completes the set (symbols already read are skipped).
+        if (start > 0 && (pc.maxSymbols <= 0 || (int)results.size() < pc.maxSymbols)) {
+            float mMin = results[0].moduleSize;
+            for (const Result& r : results) mMin = std::min(mMin, r.moduleSize);
+            if (mMin < 2.5f * (float)(1u << start)) {
+                QRSCAN_LOG("completing at level %d (module %.2f)\n", start - 1, mMin);
+                levelPass(start - 1, false);
+            }
+        }
+        return results;
+    }
     if (pc.effort == 0) {
         // fast: one coarser level when the image is large (cheap, catches close-ups)
         if (start > 0 && start + 1 < numLevels) levelPass(start + 1, false);

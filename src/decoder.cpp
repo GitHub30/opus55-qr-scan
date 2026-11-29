@@ -330,7 +330,7 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
             }
         }
     }
-    if ((pc.formats & QR) && pc.effort >= 1 && !pc.fallback) {
+    if ((pc.formats & QR) && !pc.fallback) {
         // damaged symbols: pairs of well-supported finders whose third finder is missing
         std::vector<int8_t> qstate(n, 0);
         std::vector<std::array<PointF, 4>> quads(n);
@@ -340,7 +340,7 @@ void runPass(const GrayView& src, const BitImage& bin, const PassConfig& pc, boo
         };
         auto strong = [&](int i) { return !used[i] && finders[i].count >= 3 && finders[i].moduleSize >= 1.5; };
         int pairs = 0;
-        const int maxPairs = pc.effort >= 2 ? 40 : 12;
+        const int maxPairs = pc.effort >= 2 ? 40 : pc.effort == 1 ? 12 : 4;
         for (int i = 0; i < n && pairs < maxPairs; ++i) {
             if (!strong(i)) continue;
             for (int j = i + 1; j < n && pairs < maxPairs; ++j) {

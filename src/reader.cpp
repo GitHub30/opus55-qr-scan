@@ -568,7 +568,7 @@ bool SymbolReader::decodeSampled(const Homography& Hin, SymbolType type, int ver
     const int d = type == SymbolType::QR ? qrDimension(version) : mqrDimension(version);
     ModuleGrid grid;
     Homography H = Hin;
-    const int nVariants = cfg_.effort >= 1 ? kNumThrVariants : 1;
+    const int nVariants = kNumThrVariants;
     for (int pass = 0; pass < (refine ? 2 : 1); ++pass) {
         if (pass == 1) {
             Homography Hr = refineCorners(gray_, H, type, version, d, moduleSize, cfg_.effort);
@@ -701,10 +701,17 @@ bool SymbolReader::readQrWithDimension(const TripleGeometry& tg, int d, double m
             std::vector<PointF> found((size_t)n * n);
             std::vector<uint8_t> have((size_t)n * n, 0);
             int sinceFit = 0;
+            int nFound = 0;
             for (auto [i, j] : order) {
                 double u0 = ap[i] + 0.5, v0 = ap[j] + 0.5, u, v;
-                double sc = tplLocate(gray_, H, u0, v0, at, 1.5, u, v);
+                // once a few alignment patterns anchor the homography, predictions are
+                // accurate: search a small neighbourhood first
+                double sc = -1;
+                if (nFound >= 3) sc = tplLocate(gray_, H, u0, v0, at, 0.75, u, v);
+                if (sc <= minScore || std::hypot(u - u0, v - v0) > 0.7)
+                    sc = tplLocate(gray_, H, u0, v0, at, 1.5, u, v);
                 if (sc <= minScore) continue;
+                ++nFound;
                 PointF p = H.map(u, v);
                 S.push_back({u0, v0});
                 D.push_back(p);
@@ -779,7 +786,7 @@ bool SymbolReader::readQrWithDimension(const TripleGeometry& tg, int d, double m
     if (!rf.empty()) {
         ModuleGrid grid;
         sampleGrid(gray_, H, d, ms, &rf, grid);
-        const int nVariants = cfg_.effort >= 1 ? kNumThrVariants : 1;
+        const int nVariants = kNumThrVariants;
         for (int var = 0; var < nVariants; ++var) {
             GridResult r;
             GridStatus st = decodeQrGrid(grid, version, var, r);

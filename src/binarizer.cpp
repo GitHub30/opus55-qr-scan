@@ -1,8 +1,6 @@
 // Local adaptive binarisation.
 #include "binarizer.hpp"
 
-#include <cstdlib>
-
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
 #define QRSCAN_SSE2 1
@@ -37,11 +35,7 @@ void binarize(const GrayView& img, const BinarizerParams& p, BitImage& out, Bina
     std::vector<uint16_t> bsum((size_t)bw * bh);
     std::vector<uint8_t> cmin(W), cmax(W);
     std::vector<uint16_t> csum(W);
-    static const int envMean = [] {
-        const char* e = std::getenv("QRSCAN_MEANW");
-        return e ? std::atoi(e) : -1;
-    }();
-    const int meanW = p.meanWeight >= 0 ? p.meanWeight : (envMean >= 0 ? envMean : 0);
+    const int meanW = p.meanWeight >= 0 ? p.meanWeight : 0;
 
     // per-block min / max: vertical accumulation (vectorisable) then horizontal reduce
     for (int by = 0; by < bh; ++by) {

@@ -15,18 +15,8 @@
 
 namespace qrscan {
 
-// pass statistics for tuning (QRSCAN_STATS=1 prints the pass that decoded)
-static bool statsEnabled() {
-    static const bool on = [] {
-        const char* e = std::getenv("QRSCAN_STATS");
-        return e && *e && *e != '0';
-    }();
-    return on;
-}
-#define QRSCAN_STAT(name)                                      \
-    do {                                                       \
-        if (statsEnabled()) std::fprintf(stderr, "PASS %s\n", name); \
-    } while (0)
+// with QRSCAN_DEBUG set, report which pass produced the result
+#define QRSCAN_STAT(name) QRSCAN_LOG("decoded in pass: %s\n", name)
 
 bool debugEnabled() {
     static const bool on = [] {
@@ -145,11 +135,7 @@ std::vector<Roi> tinyRois(const std::vector<FinderPattern>& seeds, int nStrong, 
     // confirmed finders first, then by the amount of weak evidence
     std::stable_sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.prio > b.prio; });
     const double budget = (effort >= 2 ? 1.0 : 0.35) * W * H;
-    static const int envMax = [] {
-        const char* e = std::getenv("QRSCAN_MAX_ROIS");
-        return e ? std::atoi(e) : 0;
-    }();
-    const int maxRois = envMax > 0 ? envMax : (effort >= 2 ? 64 : 3);
+    const int maxRois = effort >= 2 ? 64 : 3;
     double area = 0;
     std::vector<Roi> out;
     for (const Cand& c : cands) {
